@@ -86,7 +86,7 @@ class GroupControlChannel {
     final encryptedGroupKey = await GroupCryptoV2.encryptGroupKeyForStorage(
       groupKey,
       keyManager.identity,
-      peerAgreePublic: peerKey.agreePublic,
+      peer: peerKey,
     );
 
     final payload = jsonEncode({
@@ -133,7 +133,7 @@ class GroupControlChannel {
     final encryptedGroupKey = await GroupCryptoV2.encryptGroupKeyForStorage(
       groupKey,
       keyManager.identity,
-      peerAgreePublic: peerKey.agreePublic,
+      peer: peerKey,
     );
 
     final payload = jsonEncode({
@@ -370,7 +370,7 @@ class GroupControlChannel {
     return await GroupCryptoV2.encryptControlPayload(
       payload,
       keyManager.identity,
-      peerKey.agreePublic,
+      peerKey,
     );
   }
 
@@ -387,7 +387,7 @@ class GroupControlChannel {
         final encryptedGroupKey = await GroupCryptoV2.encryptGroupKeyForStorage(
           groupKey,
           keyManager.identity,
-          peerAgreePublic: peerKey.agreePublic,
+          peer: peerKey,
         );
         return jsonEncode({
           'groupId': groupId,
@@ -406,7 +406,7 @@ class GroupControlChannel {
         final encryptedGroupKey = await GroupCryptoV2.encryptGroupKeyForStorage(
           groupKey,
           keyManager.identity,
-          peerAgreePublic: peerKey.agreePublic,
+          peer: peerKey,
         );
         return jsonEncode({
           'groupId': groupId,
@@ -480,7 +480,7 @@ class GroupControlChannel {
     final encrypted = await GroupCryptoV2.encryptControlPayload(
       payload,
       keyManager.identity,
-      peerKey.agreePublic,
+      peerKey,
     );
     final id = const Uuid().v4();
     await _transport.sendGroupAndQueue(

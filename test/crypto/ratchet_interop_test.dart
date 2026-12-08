@@ -75,8 +75,8 @@ void main() {
 
   group('Ratchet wire-scheme interop', () {
     test('unknown peer bootstraps v2 and emits ratchet-1', () async {
-      final alice = await IdentityKeyPair.generate();
-      final bob = await IdentityKeyPair.generate();
+      final alice = await IdentityKeyPair.generateV2();
+      final bob = await IdentityKeyPair.generateV2();
       final alicePub = await _publicKeys(alice);
       final bobPub = await _publicKeys(bob);
       const aliceOnion = 'alice.peer.onion';
@@ -109,8 +109,8 @@ void main() {
     });
 
     test('profile ratchet-3 bootstraps v3 session', () async {
-      final alice = await IdentityKeyPair.generate();
-      final bob = await IdentityKeyPair.generate();
+      final alice = await IdentityKeyPair.generateV2();
+      final bob = await IdentityKeyPair.generateV2();
       final alicePub = await _publicKeys(alice);
       final bobPub = await _publicKeys(bob);
       const aliceOnion = 'alice.peer.onion';

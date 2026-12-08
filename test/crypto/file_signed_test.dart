@@ -6,15 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:prysm/crypto/crypto.dart';
 
 Future<IdentityPublicKeys> _publicKeys(IdentityKeyPair id) async {
-  final sign = await id.signPublicKey;
-  final agree = await id.agreePublicKey;
-  return IdentityPublicKeys(
-    signPublic: sign,
-    agreePublic: agree,
-    fingerprint: IdentityKeyPair.fingerprintFromPublicJson(
-      await id.toPublicJson(),
-    ),
-  );
+  return IdentityKeyPair.parsePublicJson(await id.toPublicJson());
 }
 
 /// Pre-update signed key wrap: dm-signed-1 signature payload, no scheme field.
@@ -43,7 +35,10 @@ Future<Map<String, dynamic>> _legacySignedWrapWithoutScheme({
   final signPayload = utf8.encode(
     '$ephemeralPubB64|$nonceB64|$ciphertextB64',
   );
-  final signature = await sender.sign(signPayload);
+  final signature = await Ed25519().sign(
+    signPayload,
+    keyPair: sender.signKeyPair,
+  );
   return {
     'crypto': CryptoConstants.cryptoVersion,
     'ephemeralPub': ephemeralPubB64,
@@ -58,13 +53,13 @@ void main() {
     test('peer file round trip', () async {
       final alice = await IdentityKeyPair.generate();
       final bob = await IdentityKeyPair.generate();
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
       final alicePub = await _publicKeys(alice);
       final bytes = Uint8List.fromList([1, 2, 3, 4, 5]);
 
       final payloads = await CryptoWire.encryptFile(bytes, alice, bobPub);
       final parsed = CryptoEnvelope.tryParse(payloads.peerPayload)!;
-      expect(parsed['scheme'], CryptoConstants.schemeFileSigned1);
+      expect(parsed['scheme'], CryptoConstants.schemeFileSigned2);
 
       final dec = await CryptoWire.decryptFileFromPeer(
         payloads.peerPayload,
@@ -78,7 +73,7 @@ void main() {
       final alice = await IdentityKeyPair.generate();
       final bob = await IdentityKeyPair.generate();
       final attacker = await IdentityKeyPair.generate();
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
       final alicePub = await _publicKeys(alice);
       final bytes = Uint8List.fromList([9, 8, 7]);
 
@@ -97,28 +92,28 @@ void main() {
     test('self payload remains unsigned file-aead-1', () async {
       final alice = await IdentityKeyPair.generate();
       final bob = await IdentityKeyPair.generate();
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
       final bytes = Uint8List.fromList([10, 20]);
 
       final payloads = await CryptoWire.encryptFile(bytes, alice, bobPub);
       final parsed = CryptoEnvelope.tryParse(payloads.selfPayload)!;
-      expect(parsed['scheme'], CryptoConstants.schemeFileAead1);
+      expect(parsed['scheme'], CryptoConstants.schemeFileAead2);
 
       final dec = await CryptoWire.decryptFile(payloads.selfPayload, alice);
       expect(dec, bytes);
     });
 
     test('legacy signed wrap without scheme still unwraps', () async {
-      final alice = await IdentityKeyPair.generate();
-      final bob = await IdentityKeyPair.generate();
-      final bobPub = await bob.agreePublicKey;
+      final alice = await IdentityKeyPair.generateV2();
+      final bob = await IdentityKeyPair.generateV2();
+      final bobPub = await _publicKeys(bob);
       final alicePub = await _publicKeys(alice);
       final keyBytes = Uint8List.fromList([11, 22, 33]);
 
       final legacyWrap = await _legacySignedWrapWithoutScheme(
         keyBytes: keyBytes,
         sender: alice,
-        peerAgreePublic: bobPub,
+        peerAgreePublic: bobPub.agreePublic,
       );
 
       final unwrapped = await CryptoWire.unwrapSignedKeyFromPeer(
@@ -130,9 +125,9 @@ void main() {
     });
 
     test('legacy signed file envelope without wrap scheme decrypts', () async {
-      final alice = await IdentityKeyPair.generate();
-      final bob = await IdentityKeyPair.generate();
-      final bobPub = await bob.agreePublicKey;
+      final alice = await IdentityKeyPair.generateV2();
+      final bob = await IdentityKeyPair.generateV2();
+      final bobPub = await _publicKeys(bob);
       final alicePub = await _publicKeys(alice);
       final bytes = Uint8List.fromList([5, 6, 7, 8]);
       final fileKey = CryptoKdf.randomBytes(CryptoConstants.aeadKeyLength);
@@ -140,7 +135,7 @@ void main() {
       final legacyWrap = await _legacySignedWrapWithoutScheme(
         keyBytes: fileKey,
         sender: alice,
-        peerAgreePublic: bobPub,
+        peerAgreePublic: bobPub.agreePublic,
       );
       final aeadKey = await CryptoAead.secretKeyFromBytes(fileKey);
       final enc = await CryptoAead.encryptAesGcm(bytes, key: aeadKey);

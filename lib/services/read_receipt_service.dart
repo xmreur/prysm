@@ -430,9 +430,11 @@ class ReadReceiptService {
     required String transportSenderId,
     required KeyManager keyManager,
   }) async {
-    final senderKeys = await loadPeerIdentityFromDb(
+    final senderKeys = await loadGroupSenderKeysForWire(
       keyManager,
       transportSenderId,
+      localUserId: '',
+      wire: wire,
     );
     if (senderKeys == null) {
       throw ArgumentError('Unknown sender identity');

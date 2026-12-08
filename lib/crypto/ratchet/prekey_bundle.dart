@@ -6,17 +6,45 @@ import 'package:mutex/mutex.dart';
 import 'package:prysm/crypto/constants.dart';
 import 'package:prysm/crypto/identity.dart';
 import 'package:prysm/crypto/key_store.dart';
+import 'package:prysm/crypto/pq_ops.dart';
 
 /// X3DH-style signed prekey bundle published on `/profile`.
 class PrekeyBundle {
   PrekeyBundle({
-    required this.signedPreKeyPublic,
+    required SimplePublicKey signedPreKeyPublic,
     required this.signedPreKeySignature,
-    required this.oneTimePreKeyPublic,
-  });
+    required SimplePublicKey? oneTimePreKeyPublic,
+  }) : crypto = CryptoConstants.cryptoVersion,
+       signedPreKeyKem = null,
+       oneTimePreKeyKem = null,
+       _signedPreKeyPublic = signedPreKeyPublic,
+       oneTimePreKeyPublic = oneTimePreKeyPublic;
 
-  final SimplePublicKey signedPreKeyPublic;
+  PrekeyBundle.kem({
+    required Uint8List signedPreKeyKem,
+    required this.signedPreKeySignature,
+    Uint8List? oneTimePreKeyKem,
+  }) : crypto = CryptoConstants.cryptoVersionV3,
+       signedPreKeyKem = signedPreKeyKem,
+       oneTimePreKeyKem = oneTimePreKeyKem,
+       _signedPreKeyPublic = null,
+       oneTimePreKeyPublic = null;
+
+  final String crypto;
+  final Uint8List? signedPreKeyKem;
+  final Uint8List? oneTimePreKeyKem;
+  final SimplePublicKey? _signedPreKeyPublic;
   final List<int> signedPreKeySignature;
+
+  bool get isV3 => crypto == CryptoConstants.cryptoVersionV3;
+
+  SimplePublicKey get signedPreKeyPublic {
+    final key = _signedPreKeyPublic;
+    if (key == null) {
+      throw StateError('v3 prekey bundle has no X25519 signed prekey');
+    }
+    return key;
+  }
 
   /// Null when the one-time prekey pool has no servable entry (all entries
   /// reserved by deliveries or claimed by in-flight handshakes): the bundle
@@ -27,6 +55,8 @@ class PrekeyBundle {
   static const String storageSignedPreKeyPrivate = 'SIGNED_PREKEY_PRIVATE_V2';
   static const String storageOneTimePreKeyPrivate = 'ONETIME_PREKEY_PRIVATE_V2';
   static const String storageOneTimePreKeyPool = 'ONETIME_PREKEY_POOL_V2';
+  static const String storageSignedPreKeyPrivateV3 = 'SIGNED_PREKEY_PRIVATE_V3';
+  static const String storageOneTimePreKeyPoolV3 = 'ONETIME_PREKEY_POOL_V3';
 
   static const int _oneTimePoolSize = 16;
   static const int _oneTimeReplenishThreshold = 4;
@@ -85,10 +115,20 @@ class PrekeyBundle {
   static bool _isAvailable(Map<String, String> entry, DateTime now) =>
       !_isReserved(entry, now) && !_isInUse(entry, now);
 
+  static Future<void> discardLegacyAndGenerate(IdentityKeyPair identity) async {
+    await CryptoKeyStore.delete(storageSignedPreKeyPrivate);
+    await CryptoKeyStore.delete(storageOneTimePreKeyPrivate);
+    await CryptoKeyStore.delete(storageOneTimePreKeyPool);
+    await generate(identity);
+  }
+
   static Future<PrekeyBundle> generate(
     IdentityKeyPair identity, {
     bool persist = true,
   }) async {
+    if (identity.version == 3) {
+      return _generateV3(identity, persist: persist);
+    }
     final SimplePublicKey? oneTimePreKeyPublic;
     if (persist) {
       await _ensureOneTimePool(identity);
@@ -104,7 +144,10 @@ class PrekeyBundle {
     final signPayload = utf8.encode(
       'prysm-prekey:${base64Encode(signedPreKeyPublic.bytes)}',
     );
-    final signature = await identity.sign(signPayload);
+    final signature = await Ed25519().sign(
+      signPayload,
+      keyPair: identity.signKeyPair,
+    );
 
     if (persist) {
       await CryptoKeyStore.write(
@@ -121,6 +164,7 @@ class PrekeyBundle {
   }
 
   static Future<PrekeyBundle?> loadStored(IdentityKeyPair identity) async {
+    if (identity.version == 3) return _loadStoredV3(identity);
     await _migrateLegacyOneTimeKey();
     final signedPrivateB64 =
         await CryptoKeyStore.read(storageSignedPreKeyPrivate);
@@ -137,7 +181,10 @@ class PrekeyBundle {
     final signPayload = utf8.encode(
       'prysm-prekey:${base64Encode(signedPreKeyPublic.bytes)}',
     );
-    final signature = await identity.sign(signPayload);
+    final signature = await Ed25519().sign(
+      signPayload,
+      keyPair: identity.signKeyPair,
+    );
 
     return PrekeyBundle(
       signedPreKeyPublic: signedPreKeyPublic,
@@ -338,6 +385,15 @@ class PrekeyBundle {
   }
 
   Map<String, dynamic> toJson() {
+    if (isV3) {
+      final otk = oneTimePreKeyKem;
+      return {
+        'crypto': CryptoConstants.cryptoVersionV3,
+        'signedPreKeyKem': base64Encode(signedPreKeyKem!),
+        'signedPreKeySig': base64Encode(signedPreKeySignature),
+        if (otk != null) 'oneTimePreKeyKem': base64Encode(otk),
+      };
+    }
     final oneTime = oneTimePreKeyPublic;
     return {
       'crypto': CryptoConstants.cryptoVersion,
@@ -374,7 +430,27 @@ class PrekeyBundle {
     Map<String, dynamic> json,
     IdentityPublicKeys identity,
   ) async {
-    final bundle = fromJson(json);
+    if (json['crypto'] != CryptoConstants.cryptoVersionV3) {
+      throw const FormatException('Invalid prekey bundle signature');
+    }
+    final kemBytes = base64Decode(json['signedPreKeyKem'] as String);
+    final sig = base64Decode(json['signedPreKeySig'] as String);
+    if (kemBytes.length != PqOps.kemPublicBytes) {
+      throw const FormatException('Invalid prekey bundle signature');
+    }
+    Uint8List? otk;
+    final otkRaw = json['oneTimePreKeyKem'] as String?;
+    if (otkRaw != null) {
+      otk = Uint8List.fromList(base64Decode(otkRaw));
+      if (otk.length != PqOps.kemPublicBytes) {
+        throw const FormatException('Invalid prekey bundle signature');
+      }
+    }
+    final bundle = PrekeyBundle.kem(
+      signedPreKeyKem: Uint8List.fromList(kemBytes),
+      signedPreKeySignature: sig,
+      oneTimePreKeyKem: otk,
+    );
     if (!await bundle.verifySignature(identity)) {
       throw const FormatException('Invalid prekey bundle signature');
     }
@@ -382,6 +458,19 @@ class PrekeyBundle {
   }
 
   Future<bool> verifySignature(IdentityPublicKeys identity) async {
+    if (isV3) {
+      final dsa = identity.dsaPublic;
+      if (dsa == null) return false;
+      final signPayload = utf8.encode(
+        'prysm-prekey-v3:${base64Encode(signedPreKeyKem!)}',
+      );
+      return PqOps.verify(
+        dsa,
+        signPayload,
+        Uint8List.fromList(signedPreKeySignature),
+        PqOps.ctxPrekey,
+      );
+    }
     final signPayload = utf8.encode(
       'prysm-prekey:${base64Encode(signedPreKeyPublic.bytes)}',
     );
@@ -502,6 +591,244 @@ class PrekeyBundle {
     return (
       material: Uint8List.fromList(materialBytes),
       usedOneTimePreKeyPublic: oneTimePublic,
+    );
+  }
+
+  static Future<PrekeyBundle> _generateV3(
+    IdentityKeyPair identity, {
+    required bool persist,
+  }) async {
+    final Uint8List? oneTimePreKeyKem;
+    if (persist) {
+      await _ensureOneTimePoolV3();
+      oneTimePreKeyKem = await _nextOneTimeKem();
+    } else {
+      final oneTime = await PqOps.generateKem();
+      oneTimePreKeyKem = oneTime.publicKey;
+    }
+    final signed = await PqOps.generateKem();
+    final signPayload = utf8.encode(
+      'prysm-prekey-v3:${base64Encode(signed.publicKey)}',
+    );
+    final signature = await identity.sign(signPayload, ctx: PqOps.ctxPrekey);
+    if (persist) {
+      await CryptoKeyStore.write(
+        storageSignedPreKeyPrivateV3,
+        base64Encode(signed.secretKey),
+      );
+    }
+    return PrekeyBundle.kem(
+      signedPreKeyKem: signed.publicKey,
+      signedPreKeySignature: signature,
+      oneTimePreKeyKem: oneTimePreKeyKem,
+    );
+  }
+
+  static Future<PrekeyBundle?> _loadStoredV3(IdentityKeyPair identity) async {
+    final signedPrivateB64 =
+        await CryptoKeyStore.read(storageSignedPreKeyPrivateV3);
+    if (signedPrivateB64 == null) {
+      return _generateV3(identity, persist: true);
+    }
+    await _ensureOneTimePoolV3();
+    final signedSecret = base64Decode(signedPrivateB64);
+    if (signedSecret.length != PqOps.kemSecretBytes) {
+      return _generateV3(identity, persist: true);
+    }
+    const kemPublicOffset = 1536;
+    final signedPublic = Uint8List.sublistView(
+      signedSecret,
+      kemPublicOffset,
+      kemPublicOffset + PqOps.kemPublicBytes,
+    );
+    final oneTimePreKeyKem = await _nextOneTimeKem();
+    final signPayload = utf8.encode(
+      'prysm-prekey-v3:${base64Encode(signedPublic)}',
+    );
+    final signature = await identity.sign(signPayload, ctx: PqOps.ctxPrekey);
+    return PrekeyBundle.kem(
+      signedPreKeyKem: Uint8List.fromList(signedPublic),
+      signedPreKeySignature: signature,
+      oneTimePreKeyKem: oneTimePreKeyKem,
+    );
+  }
+
+  static Future<List<Map<String, String>>> _readOneTimePoolV3() async {
+    final raw = await CryptoKeyStore.read(storageOneTimePreKeyPoolV3);
+    if (raw == null || raw.isEmpty) return [];
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      return [];
+    }
+    if (decoded is! List) return [];
+    return decoded
+        .whereType<Map>()
+        .where((e) {
+          if (!e.entries.every((en) => en.key is String && en.value is String)) {
+            return false;
+          }
+          final pub = e['pub'];
+          final priv = e['priv'];
+          if (pub is! String || priv is! String) return false;
+          try {
+            return base64Decode(pub).length == PqOps.kemPublicBytes &&
+                base64Decode(priv).length == PqOps.kemSecretBytes;
+          } on FormatException {
+            return false;
+          }
+        })
+        .map((e) => Map<String, String>.from(e.cast<String, String>()))
+        .toList();
+  }
+
+  static Future<void> _writeOneTimePoolV3(List<Map<String, String>> pool) async {
+    await CryptoKeyStore.write(storageOneTimePreKeyPoolV3, jsonEncode(pool));
+  }
+
+  static Future<void> _ensureOneTimePoolV3() async {
+    await _poolMutex.protect(() async {
+      var pool = await _readOneTimePoolV3();
+      while (pool.length < _oneTimePoolSize) {
+        final oneTime = await PqOps.generateKem();
+        pool.add({
+          'pub': base64Encode(oneTime.publicKey),
+          'priv': base64Encode(oneTime.secretKey),
+        });
+      }
+      await _writeOneTimePoolV3(pool);
+    });
+  }
+
+  static Future<Uint8List?> _nextOneTimeKem() {
+    return _poolMutex.protect(() async {
+      final pool = await _readOneTimePoolV3();
+      if (pool.isEmpty) return null;
+      final now = _now();
+      final index = pool.indexWhere((e) => _isAvailable(e, now));
+      if (index < 0) return null;
+      final entry = pool[index];
+      entry['reservedAt'] = '${now.millisecondsSinceEpoch}';
+      await _writeOneTimePoolV3(pool);
+      return Uint8List.fromList(base64Decode(entry['pub']!));
+    });
+  }
+
+  static Future<(Uint8List, Uint8List)?> _lookupOneTimeKem(
+    Uint8List requestedPublic,
+  ) {
+    return _poolMutex.protect(() async {
+      final pool = await _readOneTimePoolV3();
+      if (pool.isEmpty) return null;
+      final now = _now();
+      final pubB64 = base64Encode(requestedPublic);
+      final index = pool.indexWhere((e) => e['pub'] == pubB64);
+      if (index < 0 || _isInUse(pool[index], now)) return null;
+      final entry = pool[index];
+      entry['inUseAt'] = '${now.millisecondsSinceEpoch}';
+      await _writeOneTimePoolV3(pool);
+      return (
+        Uint8List.fromList(base64Decode(entry['priv']!)),
+        Uint8List.fromList(base64Decode(entry['pub']!)),
+      );
+    });
+  }
+
+  static Future<void> releaseKemOneTimePreKey(Uint8List public) {
+    return _poolMutex.protect(() async {
+      final pool = await _readOneTimePoolV3();
+      final pubB64 = base64Encode(public);
+      final index = pool.indexWhere((e) => e['pub'] == pubB64);
+      if (index < 0 || pool[index]['inUseAt'] == null) return;
+      pool[index].remove('inUseAt');
+      await _writeOneTimePoolV3(pool);
+    });
+  }
+
+  static Future<void> commitKemOneTimePreKey(Uint8List public) {
+    return _poolMutex.protect(() async {
+      final pool = await _readOneTimePoolV3();
+      final pubB64 = base64Encode(public);
+      final before = pool.length;
+      pool.removeWhere((e) => e['pub'] == pubB64);
+      if (pool.length == before) return;
+      if (pool.length < _oneTimeReplenishThreshold) {
+        while (pool.length < _oneTimePoolSize) {
+          final oneTime = await PqOps.generateKem();
+          pool.add({
+            'pub': base64Encode(oneTime.publicKey),
+            'priv': base64Encode(oneTime.secretKey),
+          });
+        }
+      }
+      await _writeOneTimePoolV3(pool);
+    });
+  }
+
+  static Future<({Uint8List root, Map<String, dynamic> handshake})>
+      sharedSecretAsInitiatorV3({
+    required IdentityPublicKeys peer,
+    required PrekeyBundle peerBundle,
+  }) async {
+    final spk = peerBundle.signedPreKeyKem;
+    final ik = peer.kemPublic;
+    if (spk == null || ik == null) {
+      throw const FormatException('Peer has not upgraded to crypto v3');
+    }
+    final spkEncap = await PqOps.encapsulate(spk);
+    final ikEncap = await PqOps.encapsulate(ik);
+    final secrets = <Uint8List>[spkEncap.sharedSecret, ikEncap.sharedSecret];
+    final cts = <Uint8List>[spkEncap.ciphertext, ikEncap.ciphertext];
+    final handshake = <String, dynamic>{
+      'kemCtSpk': base64Encode(spkEncap.ciphertext),
+      'kemCtIk': base64Encode(ikEncap.ciphertext),
+    };
+    final otk = peerBundle.oneTimePreKeyKem;
+    if (otk != null) {
+      final otkEncap = await PqOps.encapsulate(otk);
+      secrets.add(otkEncap.sharedSecret);
+      cts.add(otkEncap.ciphertext);
+      handshake['kemCtOtk'] = base64Encode(otkEncap.ciphertext);
+      handshake['otkPub'] = base64Encode(otk);
+    }
+    return (root: await PqOps.rootKey(secrets, cts), handshake: handshake);
+  }
+
+  static Future<({Uint8List root, Uint8List? usedOtkPub})?>
+      sharedSecretAsResponderV3({
+    required IdentityKeyPair local,
+    required Uint8List kemCtSpk,
+    required Uint8List kemCtIk,
+    Uint8List? kemCtOtk,
+    Uint8List? otkPub,
+  }) async {
+    if (local.version != 3 || local.kemSecret == null) return null;
+    final signedB64 = await CryptoKeyStore.read(storageSignedPreKeyPrivateV3);
+    if (signedB64 == null) return null;
+    final signedSecret = Uint8List.fromList(base64Decode(signedB64));
+    if (signedSecret.length != PqOps.kemSecretBytes) return null;
+    Uint8List? otkSecret;
+    Uint8List? usedOtk;
+    if (otkPub != null) {
+      if (kemCtOtk == null) return null;
+      final lookup = await _lookupOneTimeKem(otkPub);
+      if (lookup == null) return null;
+      otkSecret = lookup.$1;
+      usedOtk = lookup.$2;
+    }
+    final secrets = <Uint8List>[
+      await PqOps.decapsulate(signedSecret, kemCtSpk),
+      await PqOps.decapsulate(local.kemSecret!, kemCtIk),
+    ];
+    final cts = <Uint8List>[kemCtSpk, kemCtIk];
+    if (otkSecret != null && kemCtOtk != null) {
+      secrets.add(await PqOps.decapsulate(otkSecret, kemCtOtk));
+      cts.add(kemCtOtk);
+    }
+    return (
+      root: await PqOps.rootKey(secrets, cts),
+      usedOtkPub: usedOtk,
     );
   }
 }

@@ -4,6 +4,8 @@ class CryptoConstants {
 
   static const String cryptoVersion = 'v2';
   static const String keystoreVersion = '2';
+  static const String cryptoVersionV3 = 'v3';
+  static const String keystoreVersionV3 = '3';
 
   static const int minPassphraseLength = 12;
   static const int pinLength = 6;
@@ -30,11 +32,21 @@ class CryptoConstants {
   static const String schemeRatchet2 = 'ratchet-2';
   static const String schemeRatchet3 = 'ratchet-3';
   static const String schemeGroupSender1 = 'group-sender-1';
+  static const String schemeDhAead3 = 'dh-aead-3';
+  static const String schemeDmSigned3 = 'dm-signed-3';
+  static const String schemeControlWrap3 = 'control-wrap-3';
+  static const String schemeFileAead2 = 'file-aead-2';
+  static const String schemeFileSigned2 = 'file-signed-2';
+  static const String schemeRatchet4 = 'ratchet-4';
+  static const String schemeGroupSender2 = 'group-sender-2';
 
   static const String hkdfInfoDhAead = 'prysm/dh-aead-1';
   static const String hkdfInfoGroupKey = 'prysm/group-key-wrap';
   static const String hkdfInfoCall = 'prysm/call-session';
   static const String hkdfInfoRatchet = 'prysm/ratchet';
+  static const String hkdfInfoDhAeadV3 = 'prysm/dh-aead-3';
+  static const String hkdfInfoGroupKeyV3 = 'prysm/group-key-wrap-3';
+  static const String hkdfInfoRatchet4 = 'prysm/ratchet4';
 
   /// Max message counters that may be skipped when receiving out of order.
   static const int ratchetMaxSkip = 256;
@@ -42,6 +54,8 @@ class CryptoConstants {
   /// Ordering rank for ratchet wire schemes (0 = unknown).
   static int ratchetSchemeRank(String scheme) {
     switch (scheme) {
+      case schemeRatchet4:
+        return 4;
       case schemeRatchet3:
         return 3;
       case schemeRatchet2:
@@ -70,6 +84,7 @@ class CryptoConstants {
       case schemeRatchet1:
       case schemeRatchet2:
       case schemeRatchet3:
+      case schemeRatchet4:
         return trimmed;
       default:
         return null;
@@ -78,6 +93,9 @@ class CryptoConstants {
 
   static bool peerSupportsRatchet3(String? scheme) =>
       scheme == schemeRatchet3;
+
+  static bool peerSupportsRatchet4(String? scheme) =>
+      scheme == schemeRatchet4;
 
   static const int backupVersion = 3;
   static const int backupMinSupportedVersion = 2;

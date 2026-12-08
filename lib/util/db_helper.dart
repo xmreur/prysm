@@ -62,7 +62,7 @@ class DBHelper {
     await DatabaseCipher.prepare(path);
     final db = await openDatabase(
       path,
-      version: 18,
+      version: 19,
       onCreate: _createDB,
       onUpgrade: _onUpgrade,
       // PRAGMA key must be the first statement on the connection.
@@ -88,7 +88,8 @@ class DBHelper {
         publicKeyPem TEXT,
         identityJson TEXT,
         ratchetScheme TEXT,
-        verifiedFingerprint TEXT
+        verifiedFingerprint TEXT,
+        legacyIdentityJson TEXT
       )
     ''');
     await db.execute('CREATE INDEX idx_users_name ON users(name)');
@@ -256,6 +257,24 @@ class DBHelper {
     }
     if (oldVersion < 18) {
       await applyCallLogsGroupIdV18(db);
+    }
+    if (oldVersion < 19) {
+      final userCols = await db.rawQuery('PRAGMA table_info(users)');
+      final userNames = userCols.map((c) => c['name'] as String).toSet();
+      if (userCols.isNotEmpty && !userNames.contains('legacyIdentityJson')) {
+        await db.execute(
+          'ALTER TABLE users ADD COLUMN legacyIdentityJson TEXT',
+        );
+      }
+      final sessionCols = await db.rawQuery('PRAGMA table_info(session_state)');
+      final sessionNames =
+          sessionCols.map((c) => c['name'] as String).toSet();
+      if (sessionCols.isNotEmpty &&
+          !sessionNames.contains('legacyRatchetJson')) {
+        await db.execute(
+          'ALTER TABLE session_state ADD COLUMN legacyRatchetJson TEXT',
+        );
+      }
     }
   }
 

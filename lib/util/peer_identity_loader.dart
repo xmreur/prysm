@@ -1,3 +1,5 @@
+import 'package:prysm/crypto/constants.dart';
+import 'package:prysm/crypto/envelope.dart';
 import 'package:prysm/crypto/identity.dart';
 import 'package:prysm/services/peer_identity_resolver.dart';
 import 'package:prysm/util/db_helper.dart';
@@ -41,13 +43,43 @@ Future<IdentityPublicKeys?> loadGroupSenderIdentity(
   }
   try {
     final identity = keyManager.identity;
-    final publicJson = await identity.toPublicJson();
-    return IdentityPublicKeys(
-      signPublic: await identity.signPublicKey,
-      agreePublic: await identity.agreePublicKey,
-      fingerprint: IdentityKeyPair.fingerprintFromPublicJson(publicJson),
-    );
+    return IdentityKeyPair.parsePublicJson(await identity.toPublicJson());
   } catch (_) {
     return null;
   }
+}
+
+Future<IdentityPublicKeys?> loadGroupSenderKeysForWire(
+  KeyManager keyManager,
+  String senderId, {
+  required String localUserId,
+  required String wire,
+}) async {
+  final envelope = CryptoEnvelope.tryParse(wire);
+  final scheme = envelope == null ? null : CryptoEnvelope.schemeOf(envelope);
+  if (scheme == CryptoConstants.schemeGroupSender1) {
+    if (senderId == localUserId) {
+      if (!keyManager.isUnlocked) return null;
+      final legacy = keyManager.identity.legacy;
+      if (legacy == null) return null;
+      return IdentityKeyPair.parsePublicJson(await legacy.toPublicJson());
+    }
+    return loadLegacyPeerIdentityFromDb(keyManager, senderId);
+  }
+  return loadGroupSenderIdentity(
+    keyManager,
+    senderId,
+    localUserId: localUserId,
+  );
+}
+
+Future<IdentityPublicKeys?> loadLegacyPeerIdentityFromDb(
+  KeyManager keyManager,
+  String peerId,
+) async {
+  final user = await DBHelper.getUserById(peerId);
+  return keyManager.tryImportStoredPeerIdentity(
+    identityJson: user?['legacyIdentityJson'] as String?,
+    publicKeyPem: null,
+  );
 }

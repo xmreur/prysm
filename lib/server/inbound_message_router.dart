@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:prysm/constants/group_constants.dart';
@@ -25,6 +26,7 @@ import 'package:prysm/crypto/direct_message_auth.dart';
 import 'package:prysm/crypto/envelope.dart';
 import 'package:prysm/crypto/identity.dart';
 import 'package:prysm/crypto/peer_proof.dart';
+import 'package:prysm/crypto/pq_ops.dart';
 import 'package:prysm/crypto/ratchet/prekey_bundle.dart';
 import 'package:prysm/util/group_sender_index_store.dart';
 import 'package:prysm/util/key_manager.dart';
@@ -117,7 +119,7 @@ class InboundMessageRouter {
       'publicKeyPem': identityJson,
       'username': username,
       'avatar': settings.avatar ?? '',
-      'ratchetScheme': CryptoConstants.schemeRatchet3,
+      'ratchetScheme': CryptoConstants.schemeRatchet4,
     };
     if (keyManager.isUnlocked) {
       final bundle = await PrekeyBundle.loadStored(keyManager.identity);
@@ -865,8 +867,10 @@ class InboundMessageRouter {
     final wire = data['message'];
     if (wire is! String) return (drop: false, claim: null);
     final envelope = CryptoEnvelope.tryParse(wire);
+    final scheme = envelope == null ? null : envelope['scheme'];
     if (envelope == null ||
-        envelope['scheme'] != CryptoConstants.schemeGroupSender1) {
+        (scheme != CryptoConstants.schemeGroupSender1 &&
+            scheme != CryptoConstants.schemeGroupSender2)) {
       return (drop: false, claim: null);
     }
     final senderId = envelope['senderId'];
@@ -878,8 +882,12 @@ class InboundMessageRouter {
       // Undecryptable junk by construction; storing it only archives noise.
       return (drop: true, claim: null);
     }
-    final peer = await loadPeerIdentityFromDb(keyManager, senderId);
+    var peer = await loadPeerIdentityFromDb(keyManager, senderId);
     if (peer == null) return (drop: false, claim: null);
+    if (scheme == CryptoConstants.schemeGroupSender1 && peer.isV3) {
+      peer = await loadLegacyPeerIdentityFromDb(keyManager, senderId);
+      if (peer == null) return (drop: false, claim: null);
+    }
     final ivB64 = envelope['iv'];
     final ctB64 = envelope['ct'];
     final sigRaw = envelope['sig'];
@@ -891,13 +899,28 @@ class InboundMessageRouter {
     final signPayload = utf8.encode(
       '$groupId|$senderId|$index|$ivB64|$ctB64',
     );
-    Signature signature;
+    final bool valid;
     try {
-      signature = Signature(base64Decode(sigRaw), publicKey: peer.signPublic);
+      final sigBytes = base64Decode(sigRaw);
+      if (scheme == CryptoConstants.schemeGroupSender2) {
+        final dsa = peer.dsaPublic;
+        if (dsa == null) return (drop: false, claim: null);
+        valid = await PqOps.verify(
+          dsa,
+          signPayload,
+          Uint8List.fromList(sigBytes),
+          PqOps.ctxGroupSender,
+        );
+      } else {
+        valid = await IdentityKeyPair.verify(
+          signPayload,
+          Signature(sigBytes, publicKey: peer.signPublic),
+        );
+      }
     } catch (_) {
       return (drop: false, claim: null);
     }
-    if (!await IdentityKeyPair.verify(signPayload, signature)) {
+    if (!valid) {
       return (drop: false, claim: null);
     }
     final claimed = await GroupSenderIndexStore.claimInboundIndex(

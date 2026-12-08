@@ -160,7 +160,7 @@ void main() {
 
   group('DirectMessageAuth ratchet-3', () {
     test('recognizes ratchet-3 as a ratchet scheme while locked', () async {
-      final alicePub = await _publicKeys(await IdentityKeyPair.generate());
+      final alicePub = await _publicKeys(await IdentityKeyPair.generateV2());
       final wire = jsonEncode({
         'crypto': CryptoConstants.cryptoVersion,
         'scheme': CryptoConstants.schemeRatchet3,

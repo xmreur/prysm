@@ -57,9 +57,9 @@ void main() {
     test('generate and export public json', () async {
       final id = await IdentityKeyPair.generate();
       final json = await id.toPublicJson();
-      expect(json['crypto'], 'v2');
+      expect(json['crypto'], 'v3');
       expect(json['signPublic'], isNotEmpty);
-      expect(json['agreePublic'], isNotEmpty);
+      expect(json['kemPublic'], isNotEmpty);
       expect(json['fingerprint'], isNotEmpty);
     });
 
@@ -86,11 +86,7 @@ void main() {
   group('PrekeyBundle', () {
     test('parseVerified rejects tampered signature', () async {
       final id = await IdentityKeyPair.generate();
-      final pub = IdentityPublicKeys(
-        signPublic: await id.signPublicKey,
-        agreePublic: await id.agreePublicKey,
-        fingerprint: 'fp',
-      );
+      final pub = IdentityKeyPair.parsePublicJson(await id.toPublicJson());
       final bundle = await PrekeyBundle.generate(id, persist: false);
       final json = bundle.toJson();
       json['signedPreKeySig'] = base64Encode(List.filled(64, 1));
@@ -139,7 +135,7 @@ void main() {
     test('1:1 text round trip', () async {
       final alice = await IdentityKeyPair.generate();
       final bob = await IdentityKeyPair.generate();
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = IdentityKeyPair.parsePublicJson(await bob.toPublicJson());
 
       final wire = await CryptoWire.encryptTextForPeer(
         'hello prysm',
@@ -148,23 +144,16 @@ void main() {
       );
       expect(CryptoEnvelope.isV2(wire), isTrue);
 
-      final plain = await CryptoWire.decryptLegacyTextFromPeer(
-        wire,
-        bob,
-      );
+      final plain = await CryptoWire.decryptTextForSelf(wire, bob);
       expect(plain, 'hello prysm');
     });
 
     test('file round trip', () async {
       final alice = await IdentityKeyPair.generate();
       final bob = await IdentityKeyPair.generate();
-      final bobPub = await bob.agreePublicKey;
-      final alicePub = IdentityPublicKeys(
-        signPublic: await alice.signPublicKey,
-        agreePublic: await alice.agreePublicKey,
-        fingerprint: IdentityKeyPair.fingerprintFromPublicJson(
-          await alice.toPublicJson(),
-        ),
+      final bobPub = IdentityKeyPair.parsePublicJson(await bob.toPublicJson());
+      final alicePub = IdentityKeyPair.parsePublicJson(
+        await alice.toPublicJson(),
       );
       final bytes = Uint8List.fromList([10, 20, 30, 40, 50]);
 
@@ -202,11 +191,7 @@ void main() {
         sender: alice,
       );
 
-      final bobPub = IdentityPublicKeys(
-        signPublic: await bob.signPublicKey,
-        agreePublic: await bob.agreePublicKey,
-        fingerprint: 'bob',
-      );
+      final bobPub = IdentityKeyPair.parsePublicJson(await bob.toPublicJson());
 
       expect(
         () => GroupCryptoV2.decryptWithSenderKey(
@@ -236,10 +221,8 @@ void main() {
         sender: alice,
       );
 
-      final alicePub = IdentityPublicKeys(
-        signPublic: await alice.signPublicKey,
-        agreePublic: await alice.agreePublicKey,
-        fingerprint: 'alice',
+      final alicePub = IdentityKeyPair.parsePublicJson(
+        await alice.toPublicJson(),
       );
 
       final plain = await GroupCryptoV2.decryptWithSenderKey(

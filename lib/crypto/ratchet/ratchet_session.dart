@@ -47,7 +47,23 @@ class RatchetSession {
        peerWireScheme =
            peerWireScheme ?? CryptoConstants.schemeRatchet3;
 
-  /// 2 for legacy sessions, 3 for hash-chain sessions.
+  /// Forward-secret session. Chain KDF is HKDF-SHA-384 under ratchet-4 infos.
+  RatchetSession.v4({
+    required this.isInitiator,
+    required this.sendChainKey,
+    required this.recvChainKey,
+    required this.sendCounter,
+    required this.recvCounter,
+    Map<int, String>? recvSkippedKeys,
+    String? peerWireScheme,
+  }) : version = 4,
+       sharedMaterial = null,
+       recvSkippedKeys = recvSkippedKeys ?? <int, String>{},
+       skippedCounters = const <int>{},
+       peerWireScheme =
+           peerWireScheme ?? CryptoConstants.schemeRatchet4;
+
+  /// 2 for legacy sessions, 3 for the SHA-256 hash chain, 4 for ratchet-4.
   final int version;
 
   /// Static root material — v2 only; null on v3 sessions (never persisted).
@@ -93,6 +109,18 @@ class RatchetSession {
   );
   static final Uint8List _chainNextInfo = Uint8List.fromList(
     utf8.encode('prysm/ratchet/chain/next'),
+  );
+  static final Uint8List _chainSeedInfoA4 = Uint8List.fromList(
+    utf8.encode('${CryptoConstants.hkdfInfoRatchet4}/chain/a'),
+  );
+  static final Uint8List _chainSeedInfoB4 = Uint8List.fromList(
+    utf8.encode('${CryptoConstants.hkdfInfoRatchet4}/chain/b'),
+  );
+  static final Uint8List _chainMsgInfo4 = Uint8List.fromList(
+    utf8.encode('${CryptoConstants.hkdfInfoRatchet4}/chain/msg'),
+  );
+  static final Uint8List _chainNextInfo4 = Uint8List.fromList(
+    utf8.encode('${CryptoConstants.hkdfInfoRatchet4}/chain/next'),
   );
 
   /// Legacy v2 session (static HKDF from [sharedMaterial]). Retained for
@@ -158,7 +186,56 @@ class RatchetSession {
     );
   }
 
+  static Future<RatchetSession> initializeV4AsInitiator(
+    Uint8List sharedMaterial, {
+    String? peerWireScheme,
+  }) async {
+    final send = await _chainSeed(
+      sharedMaterial,
+      _chainSeedInfoA4,
+      sha384: true,
+    );
+    final recv = await _chainSeed(
+      sharedMaterial,
+      _chainSeedInfoB4,
+      sha384: true,
+    );
+    return RatchetSession.v4(
+      isInitiator: true,
+      sendChainKey: send,
+      recvChainKey: recv,
+      sendCounter: 0,
+      recvCounter: -1,
+      peerWireScheme: peerWireScheme,
+    );
+  }
+
+  static Future<RatchetSession> initializeV4AsResponder(
+    Uint8List sharedMaterial, {
+    String? peerWireScheme,
+  }) async {
+    final send = await _chainSeed(
+      sharedMaterial,
+      _chainSeedInfoB4,
+      sha384: true,
+    );
+    final recv = await _chainSeed(
+      sharedMaterial,
+      _chainSeedInfoA4,
+      sha384: true,
+    );
+    return RatchetSession.v4(
+      isInitiator: false,
+      sendChainKey: send,
+      recvChainKey: recv,
+      sendCounter: 0,
+      recvCounter: -1,
+      peerWireScheme: peerWireScheme,
+    );
+  }
+
   String _emitWireScheme() {
+    if (version == 4) return CryptoConstants.schemeRatchet4;
     if (version == 3) {
       if (!CryptoConstants.peerSupportsRatchet3(peerWireScheme)) {
         throw StateError('v3 session requires peer ratchet-3 capability');
@@ -180,7 +257,7 @@ class RatchetSession {
   }) async {
     final counter = sendCounter;
     final List<int> messageKey;
-    if (version == 3) {
+    if (version >= 3) {
       messageKey = await _nextSendMessageKey();
     } else {
       messageKey = await _messageKey(
@@ -191,6 +268,9 @@ class RatchetSession {
     sendCounter++;
     final scheme = _emitWireScheme();
     const alg = 'aes-gcm';
+    final crypto = version == 4
+        ? CryptoConstants.cryptoVersionV3
+        : CryptoConstants.cryptoVersion;
     final aeadKey = await CryptoAead.secretKeyFromBytes(
       Uint8List.fromList(messageKey),
     );
@@ -200,6 +280,7 @@ class RatchetSession {
             scheme: scheme,
             counter: counter,
             alg: alg,
+            crypto: crypto,
             handshake: handshake,
           );
     final enc = await CryptoAead.encryptAesGcm(
@@ -208,7 +289,7 @@ class RatchetSession {
       associatedData: associatedData,
     );
     final wire = jsonEncode({
-      'crypto': CryptoConstants.cryptoVersion,
+      'crypto': crypto,
       'scheme': scheme,
       'alg': alg,
       'nonce': base64Encode(enc.nonce),
@@ -223,10 +304,11 @@ class RatchetSession {
     final scheme = envelope['scheme'] as String?;
     if (scheme != CryptoConstants.schemeRatchet1 &&
         scheme != CryptoConstants.schemeRatchet2 &&
-        scheme != CryptoConstants.schemeRatchet3) {
+        scheme != CryptoConstants.schemeRatchet3 &&
+        scheme != CryptoConstants.schemeRatchet4) {
       throw FormatException('Not a ratchet message');
     }
-    if (version == 3) {
+    if (version >= 3) {
       return _decryptV3(envelope, scheme!);
     }
     return _decryptV2(envelope, scheme!);
@@ -237,8 +319,10 @@ class RatchetSession {
     Map<String, dynamic> envelope,
     String scheme,
   ) async {
-    // v3 sessions only ever speak to other v3 sessions.
-    if (scheme != CryptoConstants.schemeRatchet3) {
+    final expected = version == 4
+        ? CryptoConstants.schemeRatchet4
+        : CryptoConstants.schemeRatchet3;
+    if (scheme != expected) {
       throw FormatException('Not a ratchet message');
     }
     final counter = envelope['counter'] as int;
@@ -342,7 +426,10 @@ class RatchetSession {
     var chain = recvChainKey!;
     Uint8List? targetKey;
     for (var i = 0; i < steps; i++) {
-      final msgKey = await _deriveMessageKeyFromChain(chain);
+      final msgKey = await _deriveMessageKeyFromChain(
+        chain,
+        v4: version == 4,
+      );
       final current = recvCounter + 1 + i;
       if (current == counter) {
         targetKey = msgKey;
@@ -351,7 +438,7 @@ class RatchetSession {
         // key now or the late message becomes undecryptable.
         recvSkippedKeys[current] = base64Encode(msgKey);
       }
-      chain = await _nextChainKey(chain);
+      chain = await _nextChainKey(chain, v4: version == 4);
     }
     recvChainKey = chain;
     recvCounter = counter;
@@ -362,8 +449,11 @@ class RatchetSession {
   /// the current position; the previous chain key is dropped.
   Future<List<int>> _nextSendMessageKey() async {
     final chain = sendChainKey!;
-    final messageKey = await _deriveMessageKeyFromChain(chain);
-    sendChainKey = await _nextChainKey(chain);
+    final messageKey = await _deriveMessageKeyFromChain(
+      chain,
+      v4: version == 4,
+    );
+    sendChainKey = await _nextChainKey(chain, v4: version == 4);
     return messageKey;
   }
 
@@ -383,42 +473,50 @@ class RatchetSession {
 
   static Future<Uint8List> _chainSeed(
     Uint8List sharedMaterial,
-    Uint8List info,
-  ) async {
+    Uint8List info, {
+    bool sha384 = false,
+  }) async {
     final key = await CryptoKdf.hkdf(
       sharedSecret: sharedMaterial,
       info: info,
       salt: _ratchetSalt,
+      sha384: sha384,
     );
     return Uint8List.fromList(await key.extractBytes());
   }
 
   static Future<Uint8List> _deriveMessageKeyFromChain(
-    Uint8List chainKey,
-  ) async {
+    Uint8List chainKey, {
+    bool v4 = false,
+  }) async {
     final key = await CryptoKdf.hkdf(
       sharedSecret: chainKey,
-      info: _chainMsgInfo,
+      info: v4 ? _chainMsgInfo4 : _chainMsgInfo,
       salt: _ratchetSalt,
+      sha384: v4,
     );
     return Uint8List.fromList(await key.extractBytes());
   }
 
-  static Future<Uint8List> _nextChainKey(Uint8List chainKey) async {
+  static Future<Uint8List> _nextChainKey(
+    Uint8List chainKey, {
+    bool v4 = false,
+  }) async {
     final key = await CryptoKdf.hkdf(
       sharedSecret: chainKey,
-      info: _chainNextInfo,
+      info: v4 ? _chainNextInfo4 : _chainNextInfo,
       salt: _ratchetSalt,
+      sha384: v4,
     );
     return Uint8List.fromList(await key.extractBytes());
   }
 
   Map<String, dynamic> toJson() {
-    if (version == 3) {
+    if (version >= 3) {
       // Forward secrecy: persist only the current chain keys and the stashed
       // skipped message keys — never the root material.
       return {
-        'version': 3,
+        'version': version,
         'isInitiator': isInitiator,
         'sendChainKey': base64Encode(sendChainKey!),
         'recvChainKey': base64Encode(recvChainKey!),
@@ -444,7 +542,31 @@ class RatchetSession {
   static RatchetSession fromJson(Map<String, dynamic> json) {
     // Rows persisted before v3 have no 'version' key — treat them as v2.
     final version = json['version'] as int? ?? 2;
-    if (version == 3) {
+    if (version == 3 || version == 4) {
+      final skipped = {
+        for (final entry
+            in (json['recvSkippedKeys'] as Map<String, dynamic>? ??
+                    const <String, dynamic>{})
+                .entries)
+          int.parse(entry.key): entry.value as String,
+      };
+      final peerScheme = CryptoConstants.parseRatchetScheme(
+            json['peerWireScheme'] as String?,
+          ) ??
+          (version == 4
+              ? CryptoConstants.schemeRatchet4
+              : CryptoConstants.schemeRatchet3);
+      if (version == 4) {
+        return RatchetSession.v4(
+          isInitiator: json['isInitiator'] as bool? ?? true,
+          sendChainKey: base64Decode(json['sendChainKey'] as String),
+          recvChainKey: base64Decode(json['recvChainKey'] as String),
+          recvSkippedKeys: skipped,
+          sendCounter: json['sendCounter'] as int,
+          recvCounter: json['recvCounter'] as int,
+          peerWireScheme: peerScheme,
+        );
+      }
       return RatchetSession.v3(
         isInitiator: json['isInitiator'] as bool? ?? true,
         sendChainKey: base64Decode(json['sendChainKey'] as String),

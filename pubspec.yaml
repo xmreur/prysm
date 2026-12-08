@@ -71,6 +71,7 @@ dependencies:
   gal: ^2.3.2
   open_file: ^3.5.10
   cryptography: ^2.7.0
+  pqcrypto: ^0.4.5
   mutex: ^3.1.0
   emoji_picker_flutter: ^4.3.0
   flutter_image_compress: ^2.4.0

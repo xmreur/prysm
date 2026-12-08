@@ -10,14 +10,16 @@ class QrPayload {
   final String onion;
   final String fingerprint;
 
-  static const String prefix = 'prysm:v2:';
+  static const String prefix = 'prysm:v3:';
+  static const String legacyPrefix = 'prysm:v2:';
 
   String encode() => '$prefix$onion:$fingerprint';
 
   static QrPayload? tryParse(String raw) {
     final trimmed = raw.trim();
-    if (trimmed.startsWith(prefix)) {
-      final body = trimmed.substring(prefix.length);
+    for (final candidate in [prefix, legacyPrefix]) {
+      if (!trimmed.startsWith(candidate)) continue;
+      final body = trimmed.substring(candidate.length);
       final colon = body.lastIndexOf(':');
       if (colon <= 0) return null;
       return QrPayload(

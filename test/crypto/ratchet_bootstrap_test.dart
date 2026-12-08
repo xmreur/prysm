@@ -97,8 +97,8 @@ void main() {
   });
 
   test('initiator and responder derive matching X3DH material', () async {
-    final alice = await IdentityKeyPair.generate();
-    final bob = await IdentityKeyPair.generate();
+    final alice = await IdentityKeyPair.generateV2();
+    final bob = await IdentityKeyPair.generateV2();
     final alicePub = await _publicKeys(alice);
     final bobPub = await _publicKeys(bob);
 
@@ -143,8 +143,8 @@ void main() {
   });
 
   test('ratchet sessions encrypt/decrypt after X3DH', () async {
-    final alice = await IdentityKeyPair.generate();
-    final bob = await IdentityKeyPair.generate();
+    final alice = await IdentityKeyPair.generateV2();
+    final bob = await IdentityKeyPair.generateV2();
     final alicePub = await _publicKeys(alice);
     final bobPub = await _publicKeys(bob);
 
@@ -176,8 +176,8 @@ void main() {
   });
 
   test('ratchet encrypt/decrypt round trip with prekey bootstrap', () async {
-    final alice = await IdentityKeyPair.generate();
-    final bob = await IdentityKeyPair.generate();
+    final alice = await IdentityKeyPair.generateV2();
+    final bob = await IdentityKeyPair.generateV2();
     final alicePub = await _publicKeys(alice);
     final bobPub = await _publicKeys(bob);
     const aliceOnion = 'alice.peer.onion';
@@ -214,8 +214,8 @@ void main() {
   });
 
   test('cold cache awaits the bounded scheme fetch and negotiates v3', () async {
-    final alice = await IdentityKeyPair.generate();
-    final bob = await IdentityKeyPair.generate();
+    final alice = await IdentityKeyPair.generateV2();
+    final bob = await IdentityKeyPair.generateV2();
     final bobPub = await _publicKeys(bob);
     const bobOnion = 'bob.peer.onion';
 
@@ -253,8 +253,8 @@ void main() {
 
   test('cold cache with a dead profile falls back to v2 within the bounded fetch',
       () async {
-    final alice = await IdentityKeyPair.generate();
-    final bob = await IdentityKeyPair.generate();
+    final alice = await IdentityKeyPair.generateV2();
+    final bob = await IdentityKeyPair.generateV2();
     final bobPub = await _publicKeys(bob);
     const bobOnion = 'bob.peer.onion';
 
@@ -294,8 +294,8 @@ void main() {
   test(
       'repeated cold sends to a dead-profile peer keep background fetches bounded',
       () async {
-    final alice = await IdentityKeyPair.generate();
-    final bob = await IdentityKeyPair.generate();
+    final alice = await IdentityKeyPair.generateV2();
+    final bob = await IdentityKeyPair.generateV2();
     final bobPub = await _publicKeys(bob);
     const bobOnion = 'bob.peer.onion';
 
@@ -336,8 +336,8 @@ void main() {
   });
 
   test('cached peer scheme bootstraps a v3 session without a fetch', () async {
-    final alice = await IdentityKeyPair.generate();
-    final bob = await IdentityKeyPair.generate();
+    final alice = await IdentityKeyPair.generateV2();
+    final bob = await IdentityKeyPair.generateV2();
     final alicePub = await _publicKeys(alice);
     final bobPub = await _publicKeys(bob);
     const aliceOnion = 'alice.peer.onion';
@@ -381,8 +381,8 @@ void main() {
   });
 
   test('second ratchet message without handshake', () async {
-    final alice = await IdentityKeyPair.generate();
-    final bob = await IdentityKeyPair.generate();
+    final alice = await IdentityKeyPair.generateV2();
+    final bob = await IdentityKeyPair.generateV2();
     final alicePub = await _publicKeys(alice);
     final bobPub = await _publicKeys(bob);
     const aliceOnion = 'alice.peer.onion';
@@ -423,8 +423,8 @@ void main() {
   });
 
   test('concurrent encrypts assign unique counters', () async {
-    final alice = await IdentityKeyPair.generate();
-    final bob = await IdentityKeyPair.generate();
+    final alice = await IdentityKeyPair.generateV2();
+    final bob = await IdentityKeyPair.generateV2();
     final bobPub = await _publicKeys(bob);
     const bobOnion = 'bob.peer.onion';
 
@@ -464,8 +464,8 @@ void main() {
   });
 
   test('failed handshake does not burn the one-time prekey', () async {
-    final alice = await IdentityKeyPair.generate();
-    final bob = await IdentityKeyPair.generate();
+    final alice = await IdentityKeyPair.generateV2();
+    final bob = await IdentityKeyPair.generateV2();
     final alicePub = await _publicKeys(alice);
     final bobPub = await _publicKeys(bob);
     const aliceOnion = 'alice.peer.onion';
@@ -525,8 +525,8 @@ void main() {
 
   test('handshake without oneTimePreKey derives without DH4 and consumes nothing',
       () async {
-    final alice = await IdentityKeyPair.generate();
-    final bob = await IdentityKeyPair.generate();
+    final alice = await IdentityKeyPair.generateV2();
+    final bob = await IdentityKeyPair.generateV2();
     final alicePub = await _publicKeys(alice);
     final bobPub = await _publicKeys(bob);
     const aliceOnion = 'alice.peer.onion';
@@ -596,7 +596,7 @@ void main() {
   });
 
   test('commitOneTimePreKeyConsumption is idempotent', () async {
-    final bob = await IdentityKeyPair.generate();
+    final bob = await IdentityKeyPair.generateV2();
     final bobBundle = await PrekeyBundle.generate(bob, persist: true);
     final otp = bobBundle.oneTimePreKeyPublic!;
 
@@ -619,7 +619,7 @@ void main() {
 
   test('two consecutive loadStored deliveries serve distinct one-time prekeys',
       () async {
-    final bob = await IdentityKeyPair.generate();
+    final bob = await IdentityKeyPair.generateV2();
     final first = (await PrekeyBundle.loadStored(bob))!;
     final second = (await PrekeyBundle.loadStored(bob))!;
     expect(
@@ -630,9 +630,9 @@ void main() {
 
   test('concurrent handshakes with the same one-time prekey: exactly one succeeds',
       () async {
-    final alice1 = await IdentityKeyPair.generate();
-    final alice2 = await IdentityKeyPair.generate();
-    final bob = await IdentityKeyPair.generate();
+    final alice1 = await IdentityKeyPair.generateV2();
+    final alice2 = await IdentityKeyPair.generateV2();
+    final bob = await IdentityKeyPair.generateV2();
     final alice1Pub = await _publicKeys(alice1);
     final alice2Pub = await _publicKeys(alice2);
     final bobPub = await _publicKeys(bob);
@@ -693,7 +693,7 @@ void main() {
   });
 
   test('all-reserved pool serves a bundle without one-time prekey', () async {
-    final bob = await IdentityKeyPair.generate();
+    final bob = await IdentityKeyPair.generateV2();
     // Pool size is 16; serving 16 bundles reserves every entry.
     final first = (await PrekeyBundle.loadStored(bob))!;
     final served = <String>{base64Encode(first.oneTimePreKeyPublic!.bytes)};
@@ -716,8 +716,8 @@ void main() {
 
   test('responder handles an OTK-less handshake while the pool is fully reserved',
       () async {
-    final alice = await IdentityKeyPair.generate();
-    final bob = await IdentityKeyPair.generate();
+    final alice = await IdentityKeyPair.generateV2();
+    final bob = await IdentityKeyPair.generateV2();
     final alicePub = await _publicKeys(alice);
     final bobPub = await _publicKeys(bob);
     const aliceOnion = 'alice.peer.onion';
@@ -767,8 +767,8 @@ void main() {
 
   test('OTK-less responder derives 96 bytes even after reservations expire',
       () async {
-    final alice = await IdentityKeyPair.generate();
-    final bob = await IdentityKeyPair.generate();
+    final alice = await IdentityKeyPair.generateV2();
+    final bob = await IdentityKeyPair.generateV2();
     final alicePub = await _publicKeys(alice);
     final bobPub = await _publicKeys(bob);
 
@@ -810,7 +810,7 @@ void main() {
   });
 
   test('degraded bundle survives JSON round trip without an OTK', () async {
-    final bob = await IdentityKeyPair.generate();
+    final bob = await IdentityKeyPair.generateV2();
     // Exhaust the pool by delivery so the next bundle is served degraded.
     for (var i = 0; i < 16; i++) {
       await PrekeyBundle.loadStored(bob);
@@ -827,16 +827,15 @@ void main() {
     expect(parsed.signedPreKeyPublic.bytes, degraded.signedPreKeyPublic.bytes);
     expect(parsed.signedPreKeySignature, degraded.signedPreKeySignature);
 
-    final verified = await PrekeyBundle.parseVerified(
-      json,
-      await _publicKeys(bob),
+    expect(
+      await parsed.verifySignature(await _publicKeys(bob)),
+      isTrue,
     );
-    expect(verified.oneTimePreKeyPublic, isNull);
   });
 
   test('delivery reservation expires after 30 minutes (injected clock)',
       () async {
-    final bob = await IdentityKeyPair.generate();
+    final bob = await IdentityKeyPair.generateV2();
     final first = (await PrekeyBundle.loadStored(bob))!;
     final second = (await PrekeyBundle.loadStored(bob))!;
     expect(
@@ -859,7 +858,7 @@ void main() {
 
   test('corrupt pool with non-numeric reservedAt still serves a bundle',
       () async {
-    final bob = await IdentityKeyPair.generate();
+    final bob = await IdentityKeyPair.generateV2();
     await PrekeyBundle.generate(bob, persist: true);
     await _corruptOneTimePoolEntry((e) => e..['reservedAt'] = 'not-a-number');
 
@@ -881,7 +880,7 @@ void main() {
   });
 
   test('corrupt pool with non-string value still serves a bundle', () async {
-    final bob = await IdentityKeyPair.generate();
+    final bob = await IdentityKeyPair.generateV2();
     await PrekeyBundle.generate(bob, persist: true);
     await _corruptOneTimePoolEntry((e) => e..['reservedAt'] = 12345);
 
@@ -902,7 +901,7 @@ void main() {
   });
 
   test('corrupt pool with undecodable pub still serves a bundle', () async {
-    final bob = await IdentityKeyPair.generate();
+    final bob = await IdentityKeyPair.generateV2();
     await PrekeyBundle.generate(bob, persist: true);
     await _corruptOneTimePoolEntry((e) => e..['pub'] = '!!!not-base64!!!');
 
@@ -924,7 +923,7 @@ void main() {
 
   test('corrupt pool with a truncated priv still serves a usable bundle',
       () async {
-    final bob = await IdentityKeyPair.generate();
+    final bob = await IdentityKeyPair.generateV2();
     await PrekeyBundle.generate(bob, persist: true);
     // Valid base64, wrong length (31 bytes): decodable, so a decodability
     // check alone would keep it. newKeyPairFromSeed would then throw
@@ -957,7 +956,7 @@ void main() {
 
   test('corrupt pool with a non-JSON blob still serves a bundle and self-heals',
       () async {
-    final bob = await IdentityKeyPair.generate();
+    final bob = await IdentityKeyPair.generateV2();
     await PrekeyBundle.generate(bob, persist: true);
     // The whole blob is not JSON at all — the worst a corrupted or foreign
     // store can hand us. The decode must degrade to an empty pool instead of
@@ -983,7 +982,7 @@ void main() {
   });
 
   test('pool entry reserved in the future is servable, not pinned', () async {
-    final bob = await IdentityKeyPair.generate();
+    final bob = await IdentityKeyPair.generateV2();
     final first = (await PrekeyBundle.loadStored(bob))!;
     final firstOtpB64 = base64Encode(first.oneTimePreKeyPublic!.bytes);
 
@@ -1002,8 +1001,8 @@ void main() {
 
   test('pool entry marked in-use in the future is still resolvable by the responder',
       () async {
-    final alice = await IdentityKeyPair.generate();
-    final bob = await IdentityKeyPair.generate();
+    final alice = await IdentityKeyPair.generateV2();
+    final bob = await IdentityKeyPair.generateV2();
     final alicePub = await _publicKeys(alice);
 
     final bundle = await PrekeyBundle.generate(bob, persist: true);
@@ -1038,8 +1037,8 @@ void main() {
   test(
       'repeated cold bootstraps to a hanging profile share one in-flight '
       'fetch', () async {
-    final alice = await IdentityKeyPair.generate();
-    final bob = await IdentityKeyPair.generate();
+    final alice = await IdentityKeyPair.generateV2();
+    final bob = await IdentityKeyPair.generateV2();
     final bobPub = await _publicKeys(bob);
     const bobOnion = 'bob.peer.onion';
 

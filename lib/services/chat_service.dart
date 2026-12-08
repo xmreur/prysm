@@ -752,12 +752,18 @@ class ChatService {
 
   Future<Map<String, String>> _encryptFilePayload(Uint8List bytes) async {
     final peer = peerIdentity!;
+    final kem = peer.kemPublic;
+    final dsa = peer.dsaPublic;
+    if (kem == null || dsa == null) {
+      throw const FormatException('Peer has not upgraded to crypto v3');
+    }
     final identityJson = await identityPrivateJsonForIsolate(keyManager.identity);
-    final peerAgreeBytes = Uint8List.fromList(peer.agreePublic.bytes);
     return encryptFileInBackground(
       bytes: bytes,
       identityPrivateJson: identityJson,
-      peerAgreePublicBytes: peerAgreeBytes,
+      peerKemPublic: kem,
+      peerDsaPublic: dsa,
+      peerFingerprint: peer.fingerprint,
     );
   }
 
@@ -900,7 +906,7 @@ class ChatService {
       final payloads = await CryptoWire.encryptFile(
         bytes,
         keyManager.identity,
-        peerIdentity!.agreePublic,
+        peerIdentity!,
       );
       peerPayload = payloads.peerPayload;
     }

@@ -62,7 +62,7 @@ class SelfChatService {
   }) async {
     final id = messageId ?? const Uuid().v4();
     final timestamp = DateTime.now().millisecondsSinceEpoch;
-    final selfPub = await keyManager.identity.agreePublicKey;
+    final selfPub = await keyManager.publicIdentity;
     final encrypted = await CryptoWire.encryptFile(
       bytes,
       keyManager.identity,

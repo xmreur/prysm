@@ -27,6 +27,13 @@ class CryptoEnvelope {
     if (handshake == null || handshake.isEmpty) {
       return utf8.encode(header);
     }
+    if (scheme == CryptoConstants.schemeRatchet4) {
+      final kemCtSpk = handshake['kemCtSpk'] as String? ?? '';
+      final kemCtIk = handshake['kemCtIk'] as String? ?? '';
+      final kemCtOtk = handshake['kemCtOtk'] as String? ?? '';
+      final otkPub = handshake['otkPub'] as String? ?? '';
+      return utf8.encode('$header|$kemCtSpk|$kemCtIk|$kemCtOtk|$otkPub');
+    }
     final ephemeralPub = handshake['ephemeralPub'] as String? ?? '';
     final oneTimePreKey = handshake['oneTimePreKey'] as String? ?? '';
     return utf8.encode('$header|$ephemeralPub|$oneTimePreKey');
@@ -36,7 +43,12 @@ class CryptoEnvelope {
   static List<int> dhAeadAssociatedData(Map<String, dynamic> envelope) {
     final scheme = schemeOf(envelope);
     if (scheme == CryptoConstants.schemeDhAead2 ||
-        scheme == CryptoConstants.schemeDmSigned2) {
+        scheme == CryptoConstants.schemeDmSigned2 ||
+        scheme == CryptoConstants.schemeDhAead3 ||
+        scheme == CryptoConstants.schemeDmSigned3 ||
+        scheme == CryptoConstants.schemeControlWrap3 ||
+        scheme == CryptoConstants.schemeFileAead2 ||
+        scheme == CryptoConstants.schemeFileSigned2) {
       return headerAad(
         scheme: scheme,
         alg: envelope['alg'] as String? ?? 'aes-gcm',
@@ -168,6 +180,82 @@ class CryptoEnvelope {
     };
   }
 
+  static Map<String, dynamic> dhAead3({
+    required Uint8List kemCiphertext,
+    required Uint8List ciphertext,
+    required Uint8List nonce,
+    String alg = 'aes-gcm',
+  }) {
+    return {
+      'crypto': CryptoConstants.cryptoVersionV3,
+      'scheme': CryptoConstants.schemeDhAead3,
+      'alg': alg,
+      'kemCt': base64Encode(kemCiphertext),
+      'nonce': base64Encode(nonce),
+      'ciphertext': base64Encode(ciphertext),
+    };
+  }
+
+  static Map<String, dynamic> dmSigned3({
+    required Uint8List kemCiphertext,
+    required Uint8List ciphertext,
+    required Uint8List nonce,
+    required List<int> signature,
+    String alg = 'aes-gcm',
+  }) {
+    return {
+      'crypto': CryptoConstants.cryptoVersionV3,
+      'scheme': CryptoConstants.schemeDmSigned3,
+      'alg': alg,
+      'kemCt': base64Encode(kemCiphertext),
+      'nonce': base64Encode(nonce),
+      'ciphertext': base64Encode(ciphertext),
+      'sig': base64Encode(signature),
+    };
+  }
+
+  static Map<String, dynamic> controlWrap3({
+    required Map<String, dynamic> wrappedKey,
+    required Uint8List iv,
+    required Uint8List ciphertext,
+  }) {
+    return {
+      'crypto': CryptoConstants.cryptoVersionV3,
+      'scheme': CryptoConstants.schemeControlWrap3,
+      'wrappedKey': wrappedKey,
+      'iv': base64Encode(iv),
+      'ct': base64Encode(ciphertext),
+    };
+  }
+
+  static Map<String, dynamic> fileAead2({
+    required Map<String, dynamic> wrappedKey,
+    required Uint8List nonce,
+    required Uint8List ciphertext,
+  }) {
+    return {
+      'crypto': CryptoConstants.cryptoVersionV3,
+      'scheme': CryptoConstants.schemeFileAead2,
+      'wrappedKey': wrappedKey,
+      'nonce': base64Encode(nonce),
+      'ciphertext': base64Encode(ciphertext),
+    };
+  }
+
+  static Map<String, dynamic> fileSigned2({
+    required Map<String, dynamic> wrappedKey,
+    required Uint8List nonce,
+    required Uint8List ciphertext,
+  }) {
+    return {
+      'crypto': CryptoConstants.cryptoVersionV3,
+      'scheme': CryptoConstants.schemeFileSigned2,
+      'wrappedKey': wrappedKey,
+      'nonce': base64Encode(nonce),
+      'ciphertext': base64Encode(ciphertext),
+    };
+  }
+
   static Map<String, dynamic> fileSigned1({
     required Map<String, dynamic> wrappedKey,
     required Uint8List nonce,
@@ -188,7 +276,11 @@ class CryptoEnvelope {
     try {
       final parsed = jsonDecode(wire);
       if (parsed is! Map<String, dynamic>) return null;
-      if (parsed['crypto'] != CryptoConstants.cryptoVersion) return null;
+      final crypto = parsed['crypto'];
+      if (crypto != CryptoConstants.cryptoVersion &&
+          crypto != CryptoConstants.cryptoVersionV3) {
+        return null;
+      }
       return parsed;
     } catch (_) {
       return null;

@@ -5,15 +5,7 @@ import 'package:prysm/crypto/crypto.dart';
 import 'package:prysm/util/key_manager.dart';
 
 Future<IdentityPublicKeys> _publicKeys(IdentityKeyPair id) async {
-  final sign = await id.signPublicKey;
-  final agree = await id.agreePublicKey;
-  return IdentityPublicKeys(
-    signPublic: sign,
-    agreePublic: agree,
-    fingerprint: IdentityKeyPair.fingerprintFromPublicJson(
-      await id.toPublicJson(),
-    ),
-  );
+  return IdentityKeyPair.parsePublicJson(await id.toPublicJson());
 }
 
 void main() {
@@ -22,7 +14,7 @@ void main() {
       final alice = await IdentityKeyPair.generate();
       final bob = await IdentityKeyPair.generate();
       final alicePub = await _publicKeys(alice);
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
 
       final wire = await CryptoWire.encryptSignedTextForPeer(
         'locked pending',
@@ -48,7 +40,7 @@ void main() {
       final bob = await IdentityKeyPair.generate();
       final attacker = await IdentityKeyPair.generate();
       final alicePub = await _publicKeys(alice);
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
 
       final wire = await CryptoWire.encryptSignedTextForPeer(
         'forged',
@@ -96,7 +88,7 @@ void main() {
       final alice = await IdentityKeyPair.generate();
       final bob = await IdentityKeyPair.generate();
       final alicePub = await _publicKeys(alice);
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
       final keyManager = KeyManager.fromIdentity(bob);
 
       final wire = await CryptoWire.encryptSignedTextForPeer(
@@ -122,7 +114,7 @@ void main() {
       final alice = await IdentityKeyPair.generate();
       final bob = await IdentityKeyPair.generate();
       final alicePub = await _publicKeys(alice);
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
 
       final wire = await CryptoWire.encryptTextForPeer('unsigned', alice, bobPub);
 
@@ -141,10 +133,10 @@ void main() {
 
     test('accepts dh-aead-2 from known peer with legacy flag when unlocked',
         () async {
-      final alice = await IdentityKeyPair.generate();
-      final bob = await IdentityKeyPair.generate();
+      final alice = await IdentityKeyPair.generateV2();
+      final bob = await IdentityKeyPair.generateV2();
       final alicePub = await _publicKeys(alice);
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
 
       final wire = await CryptoWire.encryptTextForPeer('legacy', alice, bobPub);
 
@@ -163,10 +155,10 @@ void main() {
     });
 
     test('dh-aead-2 with legacy flag stays pendingAuth while locked', () async {
-      final alice = await IdentityKeyPair.generate();
-      final bob = await IdentityKeyPair.generate();
+      final alice = await IdentityKeyPair.generateV2();
+      final bob = await IdentityKeyPair.generateV2();
       final alicePub = await _publicKeys(alice);
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
 
       final wire = await CryptoWire.encryptTextForPeer('legacy', alice, bobPub);
 

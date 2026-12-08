@@ -7,6 +7,7 @@ import 'package:prysm/crypto/constants.dart';
 import 'package:prysm/crypto/envelope.dart';
 import 'package:prysm/crypto/identity.dart';
 import 'package:prysm/crypto/kdf.dart';
+import 'package:prysm/crypto/pq_ops.dart';
 
 /// Wire-format encrypt/decrypt for 1:1 and wrapped payloads.
 class CryptoWire {
@@ -32,18 +33,17 @@ class CryptoWire {
   }) =>
       '$crypto|$scheme|$alg|$ephemeralPub|$nonce|$ciphertext';
 
+  static String _ephemeralField(Map<String, dynamic> envelope) =>
+      envelope['kemCt'] as String? ?? envelope['ephemeralPub'] as String;
+
   static List<int> _signPayloadBytes(Map<String, dynamic> envelope) {
-    final ephemeralPubB64 = envelope['ephemeralPub'] as String;
+    final ephemeralPubB64 = _ephemeralField(envelope);
     final nonceB64 = envelope['nonce'] as String;
     final ciphertextB64 = envelope['ciphertext'] as String;
     final scheme = CryptoEnvelope.schemeOf(envelope);
-    if (scheme == CryptoConstants.schemeDmSigned2) {
+    if (scheme == CryptoConstants.schemeDmSigned1) {
       return utf8.encode(
-        _dmSignPayloadV2(
-          crypto: envelope['crypto'] as String? ??
-              CryptoConstants.cryptoVersion,
-          scheme: scheme,
-          alg: envelope['alg'] as String? ?? 'aes-gcm',
+        _dmSignPayload(
           ephemeralPub: ephemeralPubB64,
           nonce: nonceB64,
           ciphertext: ciphertextB64,
@@ -51,7 +51,10 @@ class CryptoWire {
       );
     }
     return utf8.encode(
-      _dmSignPayload(
+      _dmSignPayloadV2(
+        crypto: envelope['crypto'] as String? ?? CryptoConstants.cryptoVersion,
+        scheme: scheme,
+        alg: envelope['alg'] as String? ?? 'aes-gcm',
         ephemeralPub: ephemeralPubB64,
         nonce: nonceB64,
         ciphertext: ciphertextB64,
@@ -59,29 +62,71 @@ class CryptoWire {
     );
   }
 
+  static String _ctxForScheme(String scheme) {
+    switch (scheme) {
+      case CryptoConstants.schemeFileSigned2:
+        return PqOps.ctxFile;
+      case CryptoConstants.schemeControlWrap3:
+        return PqOps.ctxControl;
+      default:
+        return PqOps.ctxDm;
+    }
+  }
+
+  static bool _isV3Scheme(String scheme) =>
+      scheme == CryptoConstants.schemeDhAead3 ||
+      scheme == CryptoConstants.schemeDmSigned3 ||
+      scheme == CryptoConstants.schemeControlWrap3 ||
+      scheme == CryptoConstants.schemeFileAead2 ||
+      scheme == CryptoConstants.schemeFileSigned2;
+
+  static IdentityKeyPair _v2Identity(IdentityKeyPair identity) {
+    if (identity.version == 2) return identity;
+    final legacy = identity.legacy;
+    if (legacy == null) {
+      throw const FormatException('Missing legacy identity for v2 ciphertext');
+    }
+    return legacy;
+  }
+
+  static IdentityKeyPair _v3Identity(IdentityKeyPair identity) {
+    if (identity.version != 3) {
+      throw const FormatException('v3 ciphertext requires a v3 identity');
+    }
+    return identity;
+  }
+
   static Map<String, dynamic> _wrapMapFromEnvelope(
     Map<String, dynamic> parsed,
-  ) =>
-      {
-        'crypto': parsed['crypto'],
-        'scheme': parsed['scheme'],
-        'alg': parsed['alg'] ?? 'aes-gcm',
-        'ephemeralPub': parsed['ephemeralPub'],
-        'nonce': parsed['nonce'],
-        'ciphertext': parsed['ciphertext'],
-      };
+  ) {
+    final scheme = parsed['scheme'] as String?;
+    final kem = scheme != null && _isV3Scheme(scheme);
+    return {
+      'crypto': parsed['crypto'],
+      'scheme': parsed['scheme'],
+      'alg': parsed['alg'] ?? 'aes-gcm',
+      if (kem) 'kemCt': parsed['kemCt'],
+      if (!kem) 'ephemeralPub': parsed['ephemeralPub'],
+      'nonce': parsed['nonce'],
+      'ciphertext': parsed['ciphertext'],
+    };
+  }
 
   static Map<String, dynamic> _envelopeFromWrap(Map<String, dynamic> wrapped) {
     final scheme = wrapped['scheme'] as String? ??
         (wrapped['sig'] != null
             ? CryptoConstants.schemeDmSigned1
             : CryptoConstants.schemeDhAead1);
+    final kem = _isV3Scheme(scheme);
     final envelope = <String, dynamic>{
-      'crypto':
-          wrapped['crypto'] as String? ?? CryptoConstants.cryptoVersion,
+      'crypto': wrapped['crypto'] as String? ??
+          (kem
+              ? CryptoConstants.cryptoVersionV3
+              : CryptoConstants.cryptoVersion),
       'scheme': scheme,
       'alg': wrapped['alg'] as String? ?? 'aes-gcm',
-      'ephemeralPub': wrapped['ephemeralPub'],
+      if (kem) 'kemCt': wrapped['kemCt'],
+      if (!kem) 'ephemeralPub': wrapped['ephemeralPub'],
       'nonce': wrapped['nonce'],
       'ciphertext': wrapped['ciphertext'],
     };
@@ -92,8 +137,7 @@ class CryptoWire {
     return envelope;
   }
 
-  /// Ephemeral X25519 + HKDF + AES-GCM for 1:1 text/binary (unsigned).
-  static Future<String> encryptForPeer(
+  static Future<String> _encryptForPeerV2(
     Uint8List plaintext,
     IdentityKeyPair sender,
     SimplePublicKey peerAgreePublic,
@@ -126,15 +170,7 @@ class CryptoWire {
     return CryptoEnvelope.encode(envelope);
   }
 
-  static Future<String> encryptTextForPeer(
-    String plaintext,
-    IdentityKeyPair sender,
-    SimplePublicKey peerAgreePublic,
-  ) =>
-      encryptForPeer(utf8.encode(plaintext), sender, peerAgreePublic);
-
-  /// Signed 1:1 DM: dh-aead-1 core + Ed25519 sender authentication.
-  static Future<String> encryptSignedForPeer(
+  static Future<String> _encryptSignedForPeerV2(
     Uint8List plaintext,
     IdentityKeyPair sender,
     SimplePublicKey peerAgreePublic,
@@ -172,7 +208,10 @@ class CryptoWire {
         ciphertext: ciphertextB64,
       ),
     );
-    final signature = await sender.sign(signPayload);
+    final signature = await _ed25519.sign(
+      signPayload,
+      keyPair: sender.signKeyPair,
+    );
     final envelope = CryptoEnvelope.dmSigned2(
       ephemeralPublic: Uint8List.fromList(ephemeralPublic.bytes),
       ciphertext: enc.ciphertext,
@@ -182,12 +221,131 @@ class CryptoWire {
     return CryptoEnvelope.encode(envelope);
   }
 
+  static Future<({Uint8List kemCt, SecretKey key})> _encapsulateAead(
+    Uint8List peerKemPublic,
+    String infoLabel,
+  ) async {
+    final encap = await PqOps.encapsulate(peerKemPublic);
+    final key = await PqOps.aeadKey(
+      encap.sharedSecret,
+      encap.ciphertext,
+      infoLabel,
+    );
+    return (kemCt: encap.ciphertext, key: key);
+  }
+
+  static Future<String> _encryptKem({
+    required Uint8List plaintext,
+    required Uint8List peerKemPublic,
+    required String scheme,
+    required String infoLabel,
+    IdentityKeyPair? signer,
+    String? ctx,
+  }) async {
+    const alg = 'aes-gcm';
+    final aead = await _encapsulateAead(peerKemPublic, infoLabel);
+    final aad = CryptoEnvelope.headerAad(
+      scheme: scheme,
+      alg: alg,
+      crypto: CryptoConstants.cryptoVersionV3,
+    );
+    final enc = await CryptoAead.encryptAesGcm(
+      plaintext,
+      key: aead.key,
+      associatedData: aad,
+    );
+    final kemCtB64 = base64Encode(aead.kemCt);
+    final nonceB64 = base64Encode(enc.nonce);
+    final ciphertextB64 = base64Encode(enc.ciphertext);
+    if (signer == null) {
+      return CryptoEnvelope.encode({
+        'crypto': CryptoConstants.cryptoVersionV3,
+        'scheme': scheme,
+        'alg': alg,
+        'kemCt': kemCtB64,
+        'nonce': nonceB64,
+        'ciphertext': ciphertextB64,
+      });
+    }
+    final signPayload = utf8.encode(
+      _dmSignPayloadV2(
+        crypto: CryptoConstants.cryptoVersionV3,
+        scheme: scheme,
+        alg: alg,
+        ephemeralPub: kemCtB64,
+        nonce: nonceB64,
+        ciphertext: ciphertextB64,
+      ),
+    );
+    final signature = await signer.sign(signPayload, ctx: ctx ?? PqOps.ctxDm);
+    return CryptoEnvelope.encode({
+      'crypto': CryptoConstants.cryptoVersionV3,
+      'scheme': scheme,
+      'alg': alg,
+      'kemCt': kemCtB64,
+      'nonce': nonceB64,
+      'ciphertext': ciphertextB64,
+      'sig': base64Encode(signature),
+    });
+  }
+
+  static Uint8List _requireKem(IdentityPublicKeys peer) {
+    final kem = peer.kemPublic;
+    if (kem == null) {
+      throw const FormatException('Peer has not upgraded to crypto v3');
+    }
+    return kem;
+  }
+
+  /// Ephemeral agreement + HKDF + AES-GCM for 1:1 text/binary (unsigned).
+  static Future<String> encryptForPeer(
+    Uint8List plaintext,
+    IdentityKeyPair sender,
+    IdentityPublicKeys peer,
+  ) {
+    if (sender.version != 3) {
+      return _encryptForPeerV2(plaintext, sender, peer.agreePublic);
+    }
+    return _encryptKem(
+      plaintext: plaintext,
+      peerKemPublic: _requireKem(peer),
+      scheme: CryptoConstants.schemeDhAead3,
+      infoLabel: CryptoConstants.hkdfInfoDhAeadV3,
+    );
+  }
+
+  static Future<String> encryptTextForPeer(
+    String plaintext,
+    IdentityKeyPair sender,
+    IdentityPublicKeys peer,
+  ) =>
+      encryptForPeer(utf8.encode(plaintext), sender, peer);
+
+  /// Signed 1:1 DM. v3 emits `dm-signed-3`; a v2 sender still emits `dm-signed-2`.
+  static Future<String> encryptSignedForPeer(
+    Uint8List plaintext,
+    IdentityKeyPair sender,
+    IdentityPublicKeys peer,
+  ) {
+    if (sender.version != 3) {
+      return _encryptSignedForPeerV2(plaintext, sender, peer.agreePublic);
+    }
+    return _encryptKem(
+      plaintext: plaintext,
+      peerKemPublic: _requireKem(peer),
+      scheme: CryptoConstants.schemeDmSigned3,
+      infoLabel: CryptoConstants.hkdfInfoDhAeadV3,
+      signer: sender,
+      ctx: PqOps.ctxDm,
+    );
+  }
+
   static Future<String> encryptSignedTextForPeer(
     String plaintext,
     IdentityKeyPair sender,
-    SimplePublicKey peerAgreePublic,
+    IdentityPublicKeys peer,
   ) =>
-      encryptSignedForPeer(utf8.encode(plaintext), sender, peerAgreePublic);
+      encryptSignedForPeer(utf8.encode(plaintext), sender, peer);
 
   static Future<void> _verifyDmSignedEnvelope(
     Map<String, dynamic> envelope,
@@ -197,13 +355,33 @@ class CryptoWire {
     if (sigRaw == null) {
       throw const FormatException('Missing DM signature');
     }
+    final scheme = CryptoEnvelope.schemeOf(envelope);
     final signPayload = _signPayloadBytes(envelope);
+    final sigBytes = base64Decode(sigRaw);
+    if (scheme == CryptoConstants.schemeDmSigned3 ||
+        scheme == CryptoConstants.schemeControlWrap3 ||
+        scheme == CryptoConstants.schemeFileSigned2) {
+      final dsa = sender.dsaPublic;
+      if (dsa == null) {
+        throw const FormatException('v2 signature requires a v2 identity');
+      }
+      final valid = await PqOps.verify(
+        dsa,
+        signPayload,
+        Uint8List.fromList(sigBytes),
+        _ctxForScheme(scheme),
+      );
+      if (!valid) {
+        throw const FormatException('Invalid DM signature');
+      }
+      return;
+    }
+    if (sender.isV3) {
+      throw const FormatException('v2 signature requires a v2 identity');
+    }
     final valid = await _ed25519.verify(
       signPayload,
-      signature: Signature(
-        base64Decode(sigRaw),
-        publicKey: sender.signPublic,
-      ),
+      signature: Signature(sigBytes, publicKey: sender.signPublic),
     );
     if (!valid) {
       throw const FormatException('Invalid DM signature');
@@ -214,6 +392,11 @@ class CryptoWire {
     Map<String, dynamic> envelope,
     IdentityKeyPair recipient,
   ) async {
+    final scheme = CryptoEnvelope.schemeOf(envelope);
+    if (_isV3Scheme(scheme)) {
+      return _decryptKemEnvelope(envelope, _v3Identity(recipient));
+    }
+    final v2 = _v2Identity(recipient);
     final ephemeralBytes = base64Decode(envelope['ephemeralPub'] as String);
     final nonce = base64Decode(envelope['nonce'] as String);
     final ciphertext = base64Decode(envelope['ciphertext'] as String);
@@ -222,7 +405,7 @@ class CryptoWire {
       type: KeyPairType.x25519,
     );
     final shared = await _x25519.sharedSecretKey(
-      keyPair: recipient.agreeKeyPair,
+      keyPair: v2.agreeKeyPair,
       remotePublicKey: ephemeralPublic,
     );
     final sharedBytes = await shared.extractBytes();
@@ -239,7 +422,28 @@ class CryptoWire {
     );
   }
 
-  /// Decrypts a signed peer DM (`dm-signed-1` or `dm-signed-2`).
+  static Future<Uint8List> _decryptKemEnvelope(
+    Map<String, dynamic> envelope,
+    IdentityKeyPair recipient,
+  ) async {
+    final kemCt = base64Decode(envelope['kemCt'] as String);
+    final nonce = base64Decode(envelope['nonce'] as String);
+    final ciphertext = base64Decode(envelope['ciphertext'] as String);
+    final shared = await PqOps.decapsulate(recipient.kemSecret!, kemCt);
+    final aeadKey = await PqOps.aeadKey(
+      shared,
+      Uint8List.fromList(kemCt),
+      CryptoConstants.hkdfInfoDhAeadV3,
+    );
+    return CryptoAead.decryptAesGcm(
+      ciphertextWithTag: ciphertext,
+      key: aeadKey,
+      nonce: nonce,
+      associatedData: CryptoEnvelope.dhAeadAssociatedData(envelope),
+    );
+  }
+
+  /// Decrypts a signed peer DM (`dm-signed-1`, `dm-signed-2`, or `dm-signed-3`).
   static Future<Uint8List> decryptSignedFromPeer(
     String wire,
     IdentityKeyPair recipient,
@@ -247,12 +451,13 @@ class CryptoWire {
   ) async {
     final envelope = CryptoEnvelope.tryParse(wire);
     if (envelope == null) {
-      throw FormatException('Not a v2 crypto envelope');
+      throw const FormatException('Not a v2 crypto envelope');
     }
     final scheme = CryptoEnvelope.schemeOf(envelope);
     if (scheme != CryptoConstants.schemeDmSigned1 &&
-        scheme != CryptoConstants.schemeDmSigned2) {
-      throw FormatException('Unsupported scheme');
+        scheme != CryptoConstants.schemeDmSigned2 &&
+        scheme != CryptoConstants.schemeDmSigned3) {
+      throw const FormatException('Unsupported scheme');
     }
     await _verifyDmSignedEnvelope(envelope, sender);
     return _decryptDhAeadEnvelope(envelope, recipient);
@@ -274,12 +479,12 @@ class CryptoWire {
   ) async {
     final envelope = CryptoEnvelope.tryParse(wire);
     if (envelope == null) {
-      throw FormatException('Not a v2 crypto envelope');
+      throw const FormatException('Not a v2 crypto envelope');
     }
     final scheme = CryptoEnvelope.schemeOf(envelope);
     if (scheme != CryptoConstants.schemeDhAead1 &&
         scheme != CryptoConstants.schemeDhAead2) {
-      throw FormatException('Unsupported scheme');
+      throw const FormatException('Unsupported scheme');
     }
     return _decryptDhAeadEnvelope(envelope, recipient);
   }
@@ -308,13 +513,21 @@ class CryptoWire {
     return decryptLegacyTextFromPeer(wire, recipient);
   }
 
-  /// Encrypt for self (uses own agreement public key).
+  /// Encrypt for self (uses own KEM public key).
   static Future<String> encryptForSelf(
     Uint8List plaintext,
     IdentityKeyPair identity,
   ) async {
-    final pub = await identity.agreePublicKey;
-    return encryptForPeer(plaintext, identity, pub);
+    if (identity.version != 3) {
+      final pub = await identity.agreePublicKey;
+      return _encryptForPeerV2(plaintext, identity, pub);
+    }
+    return _encryptKem(
+      plaintext: plaintext,
+      peerKemPublic: identity.kemPublic!,
+      scheme: CryptoConstants.schemeDhAead3,
+      infoLabel: CryptoConstants.hkdfInfoDhAeadV3,
+    );
   }
 
   static Future<String> encryptTextForSelf(
@@ -329,12 +542,13 @@ class CryptoWire {
   ) async {
     final envelope = CryptoEnvelope.tryParse(wire);
     if (envelope == null) {
-      throw FormatException('Not a v2 crypto envelope');
+      throw const FormatException('Not a v2 crypto envelope');
     }
     final scheme = CryptoEnvelope.schemeOf(envelope);
     if (scheme != CryptoConstants.schemeDhAead1 &&
-        scheme != CryptoConstants.schemeDhAead2) {
-      throw FormatException('Unsupported scheme');
+        scheme != CryptoConstants.schemeDhAead2 &&
+        scheme != CryptoConstants.schemeDhAead3) {
+      throw const FormatException('Unsupported scheme');
     }
     return _decryptDhAeadEnvelope(envelope, identity);
   }
@@ -351,9 +565,9 @@ class CryptoWire {
   static Future<Map<String, dynamic>> wrapKeyForPeer(
     Uint8List keyBytes,
     IdentityKeyPair sender,
-    SimplePublicKey peerAgreePublic,
+    IdentityPublicKeys peer,
   ) async {
-    final wire = await encryptForPeer(keyBytes, sender, peerAgreePublic);
+    final wire = await encryptForPeer(keyBytes, sender, peer);
     final parsed = CryptoEnvelope.tryParse(wire)!;
     return _wrapMapFromEnvelope(parsed);
   }
@@ -362,9 +576,32 @@ class CryptoWire {
   static Future<Map<String, dynamic>> wrapKeyForPeerSigned(
     Uint8List keyBytes,
     IdentityKeyPair sender,
-    SimplePublicKey peerAgreePublic,
-  ) async {
-    final wire = await encryptSignedForPeer(keyBytes, sender, peerAgreePublic);
+    IdentityPublicKeys peer, {
+    String ctx = PqOps.ctxControl,
+  }) async {
+    if (sender.version != 3) {
+      final wire = await _encryptSignedForPeerV2(
+        keyBytes,
+        sender,
+        peer.agreePublic,
+      );
+      final parsed = CryptoEnvelope.tryParse(wire)!;
+      return {
+        ..._wrapMapFromEnvelope(parsed),
+        'sig': parsed['sig'],
+      };
+    }
+    final scheme = ctx == PqOps.ctxFile
+        ? CryptoConstants.schemeFileSigned2
+        : CryptoConstants.schemeControlWrap3;
+    final wire = await _encryptKem(
+      plaintext: keyBytes,
+      peerKemPublic: _requireKem(peer),
+      scheme: scheme,
+      infoLabel: CryptoConstants.hkdfInfoDhAeadV3,
+      signer: sender,
+      ctx: ctx,
+    );
     final parsed = CryptoEnvelope.tryParse(wire)!;
     return {
       ..._wrapMapFromEnvelope(parsed),
@@ -382,27 +619,21 @@ class CryptoWire {
     }
     final scheme =
         wrapped['scheme'] as String? ?? CryptoConstants.schemeDmSigned1;
+    final kem = _isV3Scheme(scheme);
     final envelope = <String, dynamic>{
-      'crypto':
-          wrapped['crypto'] as String? ?? CryptoConstants.cryptoVersion,
+      'crypto': wrapped['crypto'] as String? ??
+          (kem
+              ? CryptoConstants.cryptoVersionV3
+              : CryptoConstants.cryptoVersion),
       'scheme': scheme,
       'alg': wrapped['alg'] as String? ?? 'aes-gcm',
-      'ephemeralPub': wrapped['ephemeralPub'],
+      if (kem) 'kemCt': wrapped['kemCt'] ?? wrapped['ephemeralPub'],
+      if (!kem) 'ephemeralPub': wrapped['ephemeralPub'],
       'nonce': wrapped['nonce'],
       'ciphertext': wrapped['ciphertext'],
       'sig': sigRaw,
     };
-    final signPayload = _signPayloadBytes(envelope);
-    final valid = await _ed25519.verify(
-      signPayload,
-      signature: Signature(
-        base64Decode(sigRaw),
-        publicKey: sender.signPublic,
-      ),
-    );
-    if (!valid) {
-      throw const FormatException('Invalid signed wrap signature');
-    }
+    await _verifyDmSignedEnvelope(envelope, sender);
   }
 
   static Future<Uint8List> unwrapKeyFromPeer(
@@ -410,6 +641,11 @@ class CryptoWire {
     IdentityKeyPair recipient,
   ) async {
     final wire = CryptoEnvelope.encode(_envelopeFromWrap(wrapped));
+    final scheme = wrapped['scheme'] as String? ?? '';
+    if (_isV3Scheme(scheme)) {
+      final envelope = CryptoEnvelope.tryParse(wire)!;
+      return _decryptKemEnvelope(envelope, _v3Identity(recipient));
+    }
     return decryptLegacyFromPeer(wire, recipient);
   }
 
@@ -419,33 +655,68 @@ class CryptoWire {
     IdentityPublicKeys sender,
   ) async {
     await _verifySignedWrap(wrapped, sender);
-    final wire = CryptoEnvelope.encode(_envelopeFromWrap(wrapped));
-    return decryptSignedFromPeer(wire, recipient, sender);
+    return _decryptDhAeadEnvelope(_envelopeFromWrap(wrapped), recipient);
   }
 
   /// File payload: random AEAD key encrypts body; key wrapped for peer/self.
   static Future<({String peerPayload, String selfPayload})> encryptFile(
     Uint8List bytes,
     IdentityKeyPair identity,
-    SimplePublicKey peerAgreePublic,
+    IdentityPublicKeys peer,
   ) async {
     final fileKey = CryptoKdf.randomBytes(CryptoConstants.aeadKeyLength);
     final aeadKey = await CryptoAead.secretKeyFromBytes(fileKey);
     final enc = await CryptoAead.encryptAesGcm(bytes, key: aeadKey);
-    final selfPub = await identity.agreePublicKey;
-    final peerWrapped =
-        await wrapKeyForPeerSigned(fileKey, identity, peerAgreePublic);
-    final selfWrapped = await wrapKeyForPeer(fileKey, identity, selfPub);
-    final peerPayload = CryptoEnvelope.encode(CryptoEnvelope.fileSigned1(
-      wrappedKey: peerWrapped,
-      nonce: enc.nonce,
-      ciphertext: enc.ciphertext,
-    ));
-    final selfPayload = CryptoEnvelope.encode(CryptoEnvelope.fileAead1(
-      wrappedKey: selfWrapped,
-      nonce: enc.nonce,
-      ciphertext: enc.ciphertext,
-    ));
+    if (identity.version != 3) {
+      final selfPub = IdentityPublicKeys(
+        signPublic: await identity.signPublicKey,
+        agreePublic: await identity.agreePublicKey,
+        fingerprint: 'self',
+      );
+      final peerWrapped = await wrapKeyForPeerSigned(fileKey, identity, peer);
+      final selfWrapped = await wrapKeyForPeer(fileKey, identity, selfPub);
+      final peerPayload = CryptoEnvelope.encode(
+        CryptoEnvelope.fileSigned1(
+          wrappedKey: peerWrapped,
+          nonce: enc.nonce,
+          ciphertext: enc.ciphertext,
+        ),
+      );
+      final selfPayload = CryptoEnvelope.encode(
+        CryptoEnvelope.fileAead1(
+          wrappedKey: selfWrapped,
+          nonce: enc.nonce,
+          ciphertext: enc.ciphertext,
+        ),
+      );
+      return (peerPayload: peerPayload, selfPayload: selfPayload);
+    }
+    final selfPeer = IdentityPublicKeys.v3(
+      dsaPublic: identity.dsaPublic!,
+      kemPublic: identity.kemPublic!,
+      fingerprint: 'self',
+    );
+    final peerWrapped = await wrapKeyForPeerSigned(
+      fileKey,
+      identity,
+      peer,
+      ctx: PqOps.ctxFile,
+    );
+    final selfWrapped = await wrapKeyForPeer(fileKey, identity, selfPeer);
+    final peerPayload = CryptoEnvelope.encode(
+      CryptoEnvelope.fileSigned2(
+        wrappedKey: peerWrapped,
+        nonce: enc.nonce,
+        ciphertext: enc.ciphertext,
+      ),
+    );
+    final selfPayload = CryptoEnvelope.encode(
+      CryptoEnvelope.fileAead2(
+        wrappedKey: selfWrapped,
+        nonce: enc.nonce,
+        ciphertext: enc.ciphertext,
+      ),
+    );
     return (peerPayload: peerPayload, selfPayload: selfPayload);
   }
 
@@ -460,7 +731,8 @@ class CryptoWire {
     final nonce = base64Decode(envelope['nonce'] as String);
     final ciphertext = base64Decode(envelope['ciphertext'] as String);
     final Uint8List fileKey;
-    if (scheme == CryptoConstants.schemeFileSigned1) {
+    if (scheme == CryptoConstants.schemeFileSigned1 ||
+        scheme == CryptoConstants.schemeFileSigned2) {
       if (sender == null) {
         throw const FormatException('Missing sender keys for signed file');
       }
@@ -469,6 +741,8 @@ class CryptoWire {
       if (!allowLegacyUnsignedFile) {
         throw const FormatException('Unsigned peer file rejected');
       }
+      fileKey = await unwrapKeyFromPeer(wrapped, recipient);
+    } else if (scheme == CryptoConstants.schemeFileAead2) {
       fileKey = await unwrapKeyFromPeer(wrapped, recipient);
     } else {
       throw FormatException('Invalid file envelope scheme: $scheme');
@@ -486,8 +760,10 @@ class CryptoWire {
     IdentityKeyPair identity,
   ) async {
     final envelope = CryptoEnvelope.tryParse(wire);
-    if (envelope == null || envelope['scheme'] != CryptoConstants.schemeFileAead1) {
-      throw FormatException('Invalid file envelope');
+    if (envelope == null ||
+        (envelope['scheme'] != CryptoConstants.schemeFileAead1 &&
+            envelope['scheme'] != CryptoConstants.schemeFileAead2)) {
+      throw const FormatException('Invalid file envelope');
     }
     return _decryptFileEnvelope(
       envelope,
@@ -496,7 +772,8 @@ class CryptoWire {
     );
   }
 
-  /// Decrypts a peer-sent file (`file-signed-1` or legacy `file-aead-1`).
+  /// Decrypts a peer-sent file (`file-signed-2`, `file-signed-1`, or legacy
+  /// `file-aead-1`).
   static Future<Uint8List> decryptFileFromPeer(
     String wire,
     IdentityKeyPair recipient,
@@ -505,11 +782,13 @@ class CryptoWire {
   }) async {
     final envelope = CryptoEnvelope.tryParse(wire);
     if (envelope == null) {
-      throw FormatException('Invalid file envelope');
+      throw const FormatException('Invalid file envelope');
     }
     final scheme = CryptoEnvelope.schemeOf(envelope);
     if (scheme != CryptoConstants.schemeFileSigned1 &&
-        scheme != CryptoConstants.schemeFileAead1) {
+        scheme != CryptoConstants.schemeFileSigned2 &&
+        scheme != CryptoConstants.schemeFileAead1 &&
+        scheme != CryptoConstants.schemeFileAead2) {
       throw FormatException('Invalid peer file envelope scheme: $scheme');
     }
     return _decryptFileEnvelope(
@@ -526,15 +805,17 @@ class CryptoWire {
     IdentityPublicKeys sender,
   ) async {
     final envelope = CryptoEnvelope.tryParse(wire);
+    final scheme = envelope == null ? null : envelope['scheme'];
     if (envelope == null ||
-        envelope['scheme'] != CryptoConstants.schemeFileSigned1) {
+        (scheme != CryptoConstants.schemeFileSigned1 &&
+            scheme != CryptoConstants.schemeFileSigned2)) {
       throw const FormatException('Not a signed file envelope');
     }
     final wrapped = envelope['wrappedKey'] as Map<String, dynamic>;
     await _verifySignedWrap(wrapped, sender);
   }
 
-  /// Verifies dm-signed-1 / dm-signed-2 signature without decrypting plaintext.
+  /// Verifies a signed DM signature without decrypting plaintext.
   static Future<void> verifyDmSignedWire(
     String wire,
     IdentityPublicKeys sender,
@@ -545,7 +826,8 @@ class CryptoWire {
     }
     final scheme = CryptoEnvelope.schemeOf(envelope);
     if (scheme != CryptoConstants.schemeDmSigned1 &&
-        scheme != CryptoConstants.schemeDmSigned2) {
+        scheme != CryptoConstants.schemeDmSigned2 &&
+        scheme != CryptoConstants.schemeDmSigned3) {
       throw const FormatException('Not a dm-signed envelope');
     }
     await _verifyDmSignedEnvelope(envelope, sender);

@@ -7,15 +7,7 @@ import 'package:prysm/crypto/crypto.dart';
 import 'package:prysm/util/key_manager.dart';
 
 Future<IdentityPublicKeys> _publicKeys(IdentityKeyPair id) async {
-  final sign = await id.signPublicKey;
-  final agree = await id.agreePublicKey;
-  return IdentityPublicKeys(
-    signPublic: sign,
-    agreePublic: agree,
-    fingerprint: IdentityKeyPair.fingerprintFromPublicJson(
-      await id.toPublicJson(),
-    ),
-  );
+  return IdentityKeyPair.parsePublicJson(await id.toPublicJson());
 }
 
 void main() {
@@ -23,7 +15,7 @@ void main() {
     test('dm-signed-2 round trip with header AAD', () async {
       final alice = await IdentityKeyPair.generate();
       final bob = await IdentityKeyPair.generate();
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
       final alicePub = await _publicKeys(alice);
 
       final wire = await CryptoWire.encryptSignedTextForPeer(
@@ -32,7 +24,7 @@ void main() {
         bobPub,
       );
       final parsed = CryptoEnvelope.tryParse(wire)!;
-      expect(parsed['scheme'], CryptoConstants.schemeDmSigned2);
+      expect(parsed['scheme'], CryptoConstants.schemeDmSigned3);
 
       final plain = await CryptoWire.decryptSignedTextFromPeer(
         wire,
@@ -43,10 +35,10 @@ void main() {
     });
 
     test('dm-signed-1 legacy round trip still passes', () async {
-      final alice = await IdentityKeyPair.generate();
-      final bob = await IdentityKeyPair.generate();
+      final alice = await IdentityKeyPair.generateV2();
+      final bob = await IdentityKeyPair.generateV2();
       final alicePub = await _publicKeys(alice);
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
 
       final legacyWire = jsonEncode({
         'crypto': CryptoConstants.cryptoVersion,
@@ -68,7 +60,7 @@ void main() {
       final ephemeralPublic = await ephemeral.extractPublicKey();
       final shared = await x25519.sharedSecretKey(
         keyPair: ephemeral,
-        remotePublicKey: bobPub,
+        remotePublicKey: bobPub.agreePublic,
       );
       final sharedBytes = await shared.extractBytes();
       final aeadKey = await CryptoKdf.hkdf(
@@ -86,7 +78,10 @@ void main() {
       final signPayload = utf8.encode(
         '$ephemeralPubB64|$nonceB64|$ciphertextB64',
       );
-      final signature = await alice.sign(signPayload);
+      final signature = await Ed25519().sign(
+        signPayload,
+        keyPair: alice.signKeyPair,
+      );
       final wire = CryptoEnvelope.encode(
         CryptoEnvelope.dmSigned1(
           ephemeralPublic: Uint8List.fromList(ephemeralPublic.bytes),
@@ -107,7 +102,7 @@ void main() {
     test('signature replay fails when scheme relabeled', () async {
       final alice = await IdentityKeyPair.generate();
       final bob = await IdentityKeyPair.generate();
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
       final alicePub = await _publicKeys(alice);
 
       final wire = await CryptoWire.encryptSignedTextForPeer(
@@ -128,20 +123,20 @@ void main() {
     test('encryptFile self payload round-trips with dh-aead-2 wrap', () async {
       final alice = await IdentityKeyPair.generate();
       final bob = await IdentityKeyPair.generate();
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
       final bytes = Uint8List.fromList([1, 2, 3, 4, 5]);
 
       final payloads = await CryptoWire.encryptFile(bytes, alice, bobPub);
       final selfEnvelope = CryptoEnvelope.tryParse(payloads.selfPayload)!;
       final wrapped = selfEnvelope['wrappedKey'] as Map<String, dynamic>;
-      expect(wrapped['scheme'], CryptoConstants.schemeDhAead2);
+      expect(wrapped['scheme'], CryptoConstants.schemeDhAead3);
 
       final dec = await CryptoWire.decryptFile(payloads.selfPayload, alice);
       expect(dec, bytes);
     });
 
     test('legacy wrap map without scheme still unwraps as dh-aead-1', () async {
-      final bob = await IdentityKeyPair.generate();
+      final bob = await IdentityKeyPair.generateV2();
       final bobPub = await bob.agreePublicKey;
 
       final x25519 = X25519();
@@ -173,7 +168,7 @@ void main() {
       final alice = await IdentityKeyPair.generate();
       final bob = await IdentityKeyPair.generate();
       final alicePub = await _publicKeys(alice);
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
 
       final wire = await CryptoWire.encryptTextForPeer('unsigned', alice, bobPub);
 

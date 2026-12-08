@@ -270,7 +270,7 @@ void main() {
       final db = await DBHelper.database;
 
       final uv = await db.rawQuery('PRAGMA user_version');
-      expect(uv.first.values.single, 18);
+      expect(uv.first.values.single, 19);
       // The v15/v16 steps must add the users.ratchetScheme cache and
       // identity-verification columns, not just bump the version: a step
       // that skipped the ALTER would pass a version-only assertion.
@@ -374,7 +374,7 @@ void main() {
       final db = await DBHelper.database;
 
       final uv = await db.rawQuery('PRAGMA user_version');
-      expect(uv.first.values.single, 18);
+      expect(uv.first.values.single, 19);
       // The v15/v16 steps must add the users.ratchetScheme cache and
       // identity-verification columns, not just bump the version: a step
       // that skipped the ALTER would pass a version-only assertion.

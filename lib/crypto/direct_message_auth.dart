@@ -36,7 +36,11 @@ class DirectMessageAuth {
     try {
       final parsed = jsonDecode(wire);
       if (parsed is! Map<String, dynamic>) return null;
-      if (parsed['crypto'] != CryptoConstants.cryptoVersion) return null;
+      final crypto = parsed['crypto'];
+      if (crypto != CryptoConstants.cryptoVersion &&
+          crypto != CryptoConstants.cryptoVersionV3) {
+        return null;
+      }
       return parsed;
     } catch (_) {
       return null;
@@ -81,7 +85,8 @@ class DirectMessageAuth {
     final peerKeys = await resolveIdentity(senderId);
 
     if (scheme == CryptoConstants.schemeDmSigned1 ||
-        scheme == CryptoConstants.schemeDmSigned2) {
+        scheme == CryptoConstants.schemeDmSigned2 ||
+        scheme == CryptoConstants.schemeDmSigned3) {
       if (peerKeys == null) {
         return fullDecrypt
             ? DirectAuthOutcome.rejected
@@ -107,7 +112,8 @@ class DirectMessageAuth {
     }
 
     if (_isDirectMediaType(type) &&
-        scheme == CryptoConstants.schemeFileSigned1) {
+        (scheme == CryptoConstants.schemeFileSigned1 ||
+            scheme == CryptoConstants.schemeFileSigned2)) {
       if (peerKeys == null) {
         return fullDecrypt
             ? DirectAuthOutcome.rejected
@@ -134,7 +140,8 @@ class DirectMessageAuth {
 
     if (scheme == CryptoConstants.schemeRatchet1 ||
         scheme == CryptoConstants.schemeRatchet2 ||
-        scheme == CryptoConstants.schemeRatchet3) {
+        scheme == CryptoConstants.schemeRatchet3 ||
+        scheme == CryptoConstants.schemeRatchet4) {
       if (!fullDecrypt || !keyManager.isUnlocked || peerKeys == null) {
         return DirectAuthOutcome.pendingAuth;
       }
@@ -150,6 +157,11 @@ class DirectMessageAuth {
       } catch (_) {
         return DirectAuthOutcome.rejected;
       }
+    }
+
+    if (scheme == CryptoConstants.schemeDhAead3 ||
+        scheme == CryptoConstants.schemeFileAead2) {
+      return DirectAuthOutcome.rejected;
     }
 
     if (scheme == CryptoConstants.schemeDhAead1 ||

@@ -9,6 +9,11 @@ class KeyManager {
   IdentityKeyPair? _identity;
   IdentityPublicKeys? _cachedPublic;
 
+  /// One Tor refresh when a cached peer is still on crypto v2.
+  /// Installed by [PeerIdentityResolver]'s library. Tests leave it null.
+  static Future<IdentityPublicKeys?> Function(KeyManager km, String peerId)?
+      refreshPeerIdentity;
+
   bool isCorrupted = false;
 
   Future<String?> safeRead(String key) => CryptoKeyStore.read(key);
@@ -24,17 +29,38 @@ class KeyManager {
     final saltB64 = await safeRead(CryptoKeyStore.passphraseSaltKey);
 
     if (encPrivate != null && publicJson != null && saltB64 != null) {
-      final identity = await CryptoKeyStore.decryptIdentity(
+      var identity = await CryptoKeyStore.decryptIdentity(
         passphrase: passphrase,
         encrypted: encPrivate,
         saltB64: saltB64,
       );
       if (identity == null) return false;
+      if (identity.version == 2) {
+        final upgraded = await IdentityKeyPair.generate();
+        upgraded.legacy = identity;
+        await CryptoKeyStore.persistIdentity(
+          passphrase: passphrase,
+          identity: upgraded,
+        );
+        await PrekeyBundle.discardLegacyAndGenerate(upgraded);
+        identity = upgraded;
+      } else {
+        final stored = IdentityKeyPair.parsePublicJson(
+          jsonDecode(publicJson) as Map<String, dynamic>,
+        );
+        final actual = IdentityKeyPair.fingerprintFromPublicJson(
+          await identity.toPublicJson(),
+        );
+        if (stored.fingerprint != actual) {
+          isCorrupted = true;
+          return false;
+        }
+        await PrekeyBundle.loadStored(identity);
+      }
       _identity = identity;
       _cachedPublic = IdentityKeyPair.parsePublicJson(
-        jsonDecode(publicJson) as Map<String, dynamic>,
+        await identity.toPublicJson(),
       );
-      await PrekeyBundle.loadStored(identity);
       return true;
     }
 
@@ -50,12 +76,8 @@ class KeyManager {
       identity: identity,
     );
     _identity = identity;
-    _cachedPublic = IdentityPublicKeys(
-      signPublic: await identity.signPublicKey,
-      agreePublic: await identity.agreePublicKey,
-      fingerprint: IdentityKeyPair.fingerprintFromPublicJson(
-        await identity.toPublicJson(),
-      ),
+    _cachedPublic = IdentityKeyPair.parsePublicJson(
+      await identity.toPublicJson(),
     );
     await PrekeyBundle.loadStored(identity);
     return true;
@@ -114,12 +136,8 @@ class KeyManager {
       identity: identity,
     );
     _identity = identity;
-    _cachedPublic = IdentityPublicKeys(
-      signPublic: await identity.signPublicKey,
-      agreePublic: await identity.agreePublicKey,
-      fingerprint: IdentityKeyPair.fingerprintFromPublicJson(
-        await identity.toPublicJson(),
-      ),
+    _cachedPublic = IdentityKeyPair.parsePublicJson(
+      await identity.toPublicJson(),
     );
     return true;
   }
@@ -136,11 +154,9 @@ class KeyManager {
 
   Future<void> loadEphemeralKeys() async {
     _identity = await IdentityKeyPair.generate();
-    _cachedPublic = IdentityPublicKeys(
-      signPublic: await _identity!.signPublicKey,
-      agreePublic: await _identity!.agreePublicKey,
-      fingerprint: 'ephemeral',
-    );
+    _cachedPublic = IdentityKeyPair.parsePublicJson(
+      await _identity!.toPublicJson(),
+    ).withFingerprint('ephemeral');
   }
 
   void lock() {
@@ -180,26 +196,36 @@ class KeyManager {
   Future<String?> storedPublicIdentityJson() =>
       safeRead(CryptoKeyStore.publicIdentityKey);
 
+  Future<IdentityPublicKeys> _requirePeerV3(
+    String peerId,
+    IdentityPublicKeys peer,
+  ) async {
+    if (peer.isV3) return peer;
+    final refresh = refreshPeerIdentity;
+    final refreshed = refresh == null ? null : await refresh(this, peerId);
+    if (refreshed == null || !refreshed.isV3) {
+      throw const FormatException('Peer has not upgraded to crypto v3');
+    }
+    return refreshed;
+  }
+
   Future<String> encryptForPeer(
     String message,
     IdentityPublicKeys peer, {
     required String peerId,
     PrekeyBundle? peerPrekey,
   }) async {
+    final target = await _requirePeerV3(peerId, peer);
     try {
       return await RatchetService.instance.encryptText(
         peerId: peerId,
         plaintext: message,
         local: identity,
-        peer: peer,
+        peer: target,
         peerBundle: peerPrekey,
       );
     } on StateError {
-      return CryptoWire.encryptSignedTextForPeer(
-        message,
-        identity,
-        peer.agreePublic,
-      );
+      return CryptoWire.encryptSignedTextForPeer(message, identity, target);
     }
   }
 
@@ -249,7 +275,24 @@ class KeyManager {
     String? peerId,
     PrekeyBundle? peerPrekey,
   }) async {
-    return CryptoWire.encryptSignedForPeer(data, identity, peer.agreePublic);
+    if (peerId != null) {
+      final target = await _requirePeerV3(peerId, peer);
+      try {
+        return await RatchetService.instance.encryptBytes(
+          peerId: peerId,
+          plaintext: data,
+          local: identity,
+          peer: target,
+          peerBundle: peerPrekey,
+        );
+      } on StateError {
+        return CryptoWire.encryptSignedForPeer(data, identity, target);
+      }
+    }
+    final target = peer.isV3
+        ? peer
+        : throw const FormatException('Peer has not upgraded to crypto v3');
+    return CryptoWire.encryptSignedForPeer(data, identity, target);
   }
 
   Future<String> encryptBytesForSelf(Uint8List data) async {

@@ -187,7 +187,7 @@ void main() {
     // is closed by DBHelper.closeForWipe() in tearDown.
     final db = await DBHelper.database;
 
-    expect(Sqflite.firstIntValue(await db.rawQuery('PRAGMA user_version')), 18);
+    expect(Sqflite.firstIntValue(await db.rawQuery('PRAGMA user_version')), 19);
     expect(
       await db.rawQuery(
         "SELECT name FROM sqlite_master WHERE type='table' AND name=?",

@@ -7,6 +7,7 @@ import 'package:prysm/crypto/constants.dart';
 import 'package:prysm/crypto/envelope.dart';
 import 'package:prysm/crypto/identity.dart';
 import 'package:prysm/crypto/kdf.dart';
+import 'package:prysm/crypto/pq_ops.dart';
 import 'package:prysm/crypto/wire.dart';
 
 /// Group chat cryptography (AES-GCM with shared group keys).
@@ -48,7 +49,7 @@ class GroupCryptoV2 {
   static Future<String> encryptControlPayload(
     String plaintextJson,
     IdentityKeyPair sender,
-    SimplePublicKey peerAgreePublic,
+    IdentityPublicKeys peer,
   ) async {
     final sessionKey = generateGroupKey();
     final aeadKey = await CryptoAead.secretKeyFromBytes(sessionKey);
@@ -59,9 +60,17 @@ class GroupCryptoV2 {
     final wrapped = await CryptoWire.wrapKeyForPeerSigned(
       sessionKey,
       sender,
-      peerAgreePublic,
+      peer,
+      ctx: PqOps.ctxControl,
     );
-    return CryptoEnvelope.encode(CryptoEnvelope.controlWrap2(
+    if (sender.version != 3) {
+      return CryptoEnvelope.encode(CryptoEnvelope.controlWrap2(
+        wrappedKey: wrapped,
+        iv: enc.nonce,
+        ciphertext: enc.ciphertext,
+      ));
+    }
+    return CryptoEnvelope.encode(CryptoEnvelope.controlWrap3(
       wrappedKey: wrapped,
       iv: enc.nonce,
       ciphertext: enc.ciphertext,
@@ -81,8 +90,14 @@ class GroupCryptoV2 {
     if (scheme == CryptoConstants.schemeControlWrap1) {
       throw const FormatException('Unsigned group control message rejected');
     }
-    if (scheme != CryptoConstants.schemeControlWrap2) {
+    if (scheme == CryptoConstants.schemeControlWrap2) {
+      if (recipient.version != 2) {
+        throw const FormatException('Invalid control envelope');
+      }
+    } else if (scheme != CryptoConstants.schemeControlWrap3) {
       throw ArgumentError('Invalid control envelope');
+    } else if (recipient.version != 3) {
+      throw const FormatException('v3 ciphertext requires a v3 identity');
     }
     final wrapped = envelope['wrappedKey'] as Map<String, dynamic>;
     final iv = base64Decode(envelope['iv'] as String);
@@ -152,12 +167,25 @@ class GroupCryptoV2 {
   static Future<String> encryptGroupKeyForStorage(
     Uint8List groupKey,
     IdentityKeyPair identity, {
-    SimplePublicKey? peerAgreePublic,
+    IdentityPublicKeys? peer,
   }) async {
-    final pub = peerAgreePublic ?? await identity.agreePublicKey;
-    final wrapped = await CryptoWire.wrapKeyForPeer(groupKey, identity, pub);
+    final target = peer ??
+        (identity.version == 3
+            ? IdentityPublicKeys.v3(
+                dsaPublic: identity.dsaPublic!,
+                kemPublic: identity.kemPublic!,
+                fingerprint: 'self',
+              )
+            : IdentityPublicKeys(
+                signPublic: await identity.signPublicKey,
+                agreePublic: await identity.agreePublicKey,
+                fingerprint: 'self',
+              ));
+    final wrapped = await CryptoWire.wrapKeyForPeer(groupKey, identity, target);
     return CryptoEnvelope.encode({
-      'crypto': CryptoConstants.cryptoVersion,
+      'crypto': identity.version == 3
+          ? CryptoConstants.cryptoVersionV3
+          : CryptoConstants.cryptoVersion,
       'wrappedKey': wrapped,
     });
   }
@@ -167,7 +195,9 @@ class GroupCryptoV2 {
     IdentityKeyPair identity,
   ) async {
     final parsed = jsonDecode(wire) as Map<String, dynamic>;
-    if (parsed['crypto'] != CryptoConstants.cryptoVersion) {
+    final crypto = parsed['crypto'];
+    if (crypto != CryptoConstants.cryptoVersion &&
+        crypto != CryptoConstants.cryptoVersionV3) {
       throw ArgumentError('Invalid group key envelope');
     }
     final wrapped = parsed['wrappedKey'] as Map<String, dynamic>;
@@ -177,8 +207,10 @@ class GroupCryptoV2 {
   /// Returns true when [wire] is a group-sender-key envelope.
   static bool isSenderKeyEnvelope(String wire) {
     final envelope = CryptoEnvelope.tryParse(wire);
-    return envelope != null &&
-        CryptoEnvelope.schemeOf(envelope) == CryptoConstants.schemeGroupSender1;
+    if (envelope == null) return false;
+    final scheme = CryptoEnvelope.schemeOf(envelope);
+    return scheme == CryptoConstants.schemeGroupSender1 ||
+        scheme == CryptoConstants.schemeGroupSender2;
   }
 
   /// Sender-key message encryption (epoch key + sender id + index).
@@ -196,6 +228,7 @@ class GroupCryptoV2 {
         'prysm/group-sender/$senderId/$messageIndex',
       ),
       salt: _senderKeySalt,
+      sha384: true,
     );
     final enc = await CryptoAead.encryptAesGcm(
       utf8.encode(plaintext),
@@ -204,15 +237,18 @@ class GroupCryptoV2 {
     final iv = base64Encode(enc.nonce);
     final ct = base64Encode(enc.ciphertext);
     final signPayload = utf8.encode('$groupId|$senderId|$messageIndex|$iv|$ct');
-    final signature = await sender.sign(signPayload);
+    final signature = await sender.sign(
+      signPayload,
+      ctx: PqOps.ctxGroupSender,
+    );
     return CryptoEnvelope.encode({
-      'crypto': CryptoConstants.cryptoVersion,
-      'scheme': CryptoConstants.schemeGroupSender1,
+      'crypto': CryptoConstants.cryptoVersionV3,
+      'scheme': CryptoConstants.schemeGroupSender2,
       'senderId': senderId,
       'index': messageIndex,
       'iv': iv,
       'ct': ct,
-      'sig': base64Encode(signature.bytes),
+      'sig': base64Encode(signature),
     });
   }
 
@@ -224,8 +260,10 @@ class GroupCryptoV2 {
     required IdentityPublicKeys senderKeys,
   }) async {
     final envelope = CryptoEnvelope.tryParse(wire);
+    final scheme = envelope == null ? null : envelope['scheme'];
     if (envelope == null ||
-        envelope['scheme'] != CryptoConstants.schemeGroupSender1) {
+        (scheme != CryptoConstants.schemeGroupSender1 &&
+            scheme != CryptoConstants.schemeGroupSender2)) {
       throw ArgumentError('Invalid group sender envelope');
     }
     final senderId = envelope['senderId'] as String;
@@ -241,13 +279,28 @@ class GroupCryptoV2 {
     }
     final signPayload =
         utf8.encode('$groupId|$senderId|$index|$ivB64|$ctB64');
-    final valid = await Ed25519().verify(
-      signPayload,
-      signature: Signature(
-        base64Decode(sigRaw),
-        publicKey: senderKeys.signPublic,
-      ),
-    );
+    final sigBytes = base64Decode(sigRaw);
+    final bool valid;
+    if (scheme == CryptoConstants.schemeGroupSender2) {
+      final dsa = senderKeys.dsaPublic;
+      if (dsa == null) {
+        throw ArgumentError('Invalid group sender signature');
+      }
+      valid = await PqOps.verify(
+        dsa,
+        signPayload,
+        Uint8List.fromList(sigBytes),
+        PqOps.ctxGroupSender,
+      );
+    } else {
+      if (senderKeys.isV3) {
+        throw const FormatException('v2 signature requires a v2 identity');
+      }
+      valid = await Ed25519().verify(
+        signPayload,
+        signature: Signature(sigBytes, publicKey: senderKeys.signPublic),
+      );
+    }
     if (!valid) {
       throw ArgumentError('Invalid group sender signature');
     }
@@ -257,6 +310,7 @@ class GroupCryptoV2 {
       sharedSecret: epochKey,
       info: utf8.encode('prysm/group-sender/$senderId/$index'),
       salt: _senderKeySalt,
+      sha384: scheme == CryptoConstants.schemeGroupSender2,
     );
     final plain = await CryptoAead.decryptAesGcm(
       ciphertextWithTag: ct,

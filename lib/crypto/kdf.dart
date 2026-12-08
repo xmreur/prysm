@@ -39,8 +39,12 @@ class CryptoKdf {
     required List<int> info,
     List<int>? salt,
     int outputLength = CryptoConstants.aeadKeyLength,
+    bool sha384 = false,
   }) async {
-    final hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: outputLength);
+    final hkdf = Hkdf(
+      hmac: sha384 ? Hmac.sha384() : Hmac.sha256(),
+      outputLength: outputLength,
+    );
     return hkdf.deriveKey(
       secretKey: SecretKey(Uint8List.fromList(sharedSecret)),
       info: info,

@@ -5,15 +5,7 @@ import 'package:prysm/crypto/crypto.dart';
 import 'package:prysm/util/key_manager.dart';
 
 Future<IdentityPublicKeys> _publicKeys(IdentityKeyPair id) async {
-  final sign = await id.signPublicKey;
-  final agree = await id.agreePublicKey;
-  return IdentityPublicKeys(
-    signPublic: sign,
-    agreePublic: agree,
-    fingerprint: IdentityKeyPair.fingerprintFromPublicJson(
-      await id.toPublicJson(),
-    ),
-  );
+  return IdentityKeyPair.parsePublicJson(await id.toPublicJson());
 }
 
 void main() {
@@ -21,7 +13,7 @@ void main() {
     test('signed 1:1 text round trip', () async {
       final alice = await IdentityKeyPair.generate();
       final bob = await IdentityKeyPair.generate();
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
       final alicePub = await _publicKeys(alice);
 
       final wire = await CryptoWire.encryptSignedTextForPeer(
@@ -31,7 +23,7 @@ void main() {
       );
       expect(CryptoEnvelope.isV2(wire), isTrue);
       final parsed = CryptoEnvelope.tryParse(wire)!;
-      expect(parsed['scheme'], CryptoConstants.schemeDmSigned2);
+      expect(parsed['scheme'], CryptoConstants.schemeDmSigned3);
 
       final plain = await CryptoWire.decryptSignedTextFromPeer(
         wire,
@@ -45,7 +37,7 @@ void main() {
       final alice = await IdentityKeyPair.generate();
       final bob = await IdentityKeyPair.generate();
       final attacker = await IdentityKeyPair.generate();
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
       final alicePub = await _publicKeys(alice);
 
       final wire = await CryptoWire.encryptSignedTextForPeer(
@@ -64,7 +56,7 @@ void main() {
       final alice = await IdentityKeyPair.generate();
       final bob = await IdentityKeyPair.generate();
       final alicePub = await _publicKeys(alice);
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
 
       final wire = await CryptoWire.encryptTextForPeer('legacy', alice, bobPub);
 
@@ -81,10 +73,10 @@ void main() {
     });
 
     test('allows legacy unsigned dh-aead-1 for stored history', () async {
-      final alice = await IdentityKeyPair.generate();
-      final bob = await IdentityKeyPair.generate();
+      final alice = await IdentityKeyPair.generateV2();
+      final bob = await IdentityKeyPair.generateV2();
       final alicePub = await _publicKeys(alice);
-      final bobPub = await bob.agreePublicKey;
+      final bobPub = await _publicKeys(bob);
 
       final wire = await CryptoWire.encryptTextForPeer('legacy', alice, bobPub);
 
@@ -109,7 +101,7 @@ void main() {
         bobPub,
       );
       final parsed = CryptoEnvelope.tryParse(wire)!;
-      expect(parsed['scheme'], CryptoConstants.schemeDmSigned2);
+      expect(parsed['scheme'], CryptoConstants.schemeDmSigned3);
     });
   });
 }

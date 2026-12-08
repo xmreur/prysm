@@ -939,10 +939,11 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     required String wire,
     required String transportSenderId,
   }) async {
-    final senderKeys = await loadGroupSenderIdentity(
+    final senderKeys = await loadGroupSenderKeysForWire(
       widget.keyManager,
       transportSenderId,
       localUserId: widget.userId,
+      wire: wire,
     );
     if (senderKeys == null) {
       throw ArgumentError('Unknown sender identity');

@@ -1,4 +1,5 @@
 export 'constants.dart';
+export 'pq_ops.dart';
 export 'envelope.dart';
 export 'kdf.dart';
 export 'aead.dart';

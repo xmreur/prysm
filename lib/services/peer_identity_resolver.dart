@@ -7,6 +7,19 @@ import 'package:prysm/util/key_manager.dart';
 import 'package:prysm/util/logging.dart';
 import 'package:prysm/util/tor_runtime_gate.dart';
 
+final bool _peerRefreshInstalled = _installPeerRefresh();
+
+bool _installPeerRefresh() {
+  KeyManager.refreshPeerIdentity ??= (km, peerId) async {
+    final resolved = await PeerIdentityResolver(
+      peerId: peerId,
+      keyManager: km,
+    ).fetchOverTor();
+    return resolved?.identity;
+  };
+  return true;
+}
+
 /// A peer identity fetched over Tor, plus the prekey bundle offered
 /// alongside it (if any).
 class ResolvedPeerIdentity {
@@ -39,7 +52,9 @@ class PeerIdentityResolver {
     Future<String> Function(String peerId)? fetchProfile,
     Future<String> Function(String peerId)? fetchPublic,
   })  : _fetchProfile = fetchProfile ?? TransportProvider.getProfileOrFallback,
-        _fetchPublic = fetchPublic ?? TransportProvider.getPublicOrFallback;
+        _fetchPublic = fetchPublic ?? TransportProvider.getPublicOrFallback {
+    assert(_peerRefreshInstalled);
+  }
 
   /// Parsed ratchet wire scheme from a profile JSON object, if advertised.
   /// Non-string values (peer-controlled JSON) are ignored, not thrown on.
@@ -113,6 +128,22 @@ class PeerIdentityResolver {
   Future<void> _persist(String identityJson, {String? ratchetScheme}) async {
     try {
       final existing = await DBHelper.getUserById(peerId);
+      final oldRaw = IdentityKeyPair.storedPeerIdentityRaw(
+        existing?['identityJson'] as String?,
+        existing?['publicKeyPem'] as String?,
+      );
+      final oldKeys = IdentityKeyPair.tryParsePublicJsonString(oldRaw);
+      final newKeys = IdentityKeyPair.tryParsePublicJsonString(identityJson);
+      var legacy = existing?['legacyIdentityJson'] as String?;
+      if ((legacy == null || legacy.trim().isEmpty) &&
+          oldKeys?.crypto == CryptoConstants.cryptoVersion &&
+          newKeys?.crypto == CryptoConstants.cryptoVersionV3 &&
+          oldRaw != null) {
+        legacy = oldRaw;
+      }
+      final db = await DBHelper.database;
+      final cols = await db.rawQuery('PRAGMA table_info(users)');
+      final hasLegacy = cols.any((c) => c['name'] == 'legacyIdentityJson');
       await DBHelper.insertOrUpdateUser({
         'id': peerId,
         'name': existing?['name'] ?? peerId,
@@ -125,6 +156,7 @@ class PeerIdentityResolver {
         // recorded scheme when this profile advertised none.
         'ratchetScheme': ratchetScheme ?? existing?['ratchetScheme'] as String?,
         'verifiedFingerprint': existing?['verifiedFingerprint'] as String?,
+        if (hasLegacy) 'legacyIdentityJson': legacy,
       });
     } catch (e) {
       Logging.error('Failed to persist peer public key: $e', 'PeerIdentityResolver');

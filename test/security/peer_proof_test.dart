@@ -2,15 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:prysm/crypto/crypto.dart';
 
 Future<IdentityPublicKeys> _publicKeys(IdentityKeyPair id) async {
-  final sign = await id.signPublicKey;
-  final agree = await id.agreePublicKey;
-  return IdentityPublicKeys(
-    signPublic: sign,
-    agreePublic: agree,
-    fingerprint: IdentityKeyPair.fingerprintFromPublicJson(
-      await id.toPublicJson(),
-    ),
-  );
+  return IdentityKeyPair.parsePublicJson(await id.toPublicJson());
 }
 
 void main() {

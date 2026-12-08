@@ -209,7 +209,25 @@ class RatchetService {
     var session = await _store.load(peerId);
     Map<String, dynamic> handshake = {};
 
-    if (session == null) {
+    final wantV4 = local.version == 3 && peer.isV3;
+    if (wantV4 && (session == null || session.version < 4)) {
+      final bundle = peerBundle;
+      if (bundle == null || !bundle.isV3) {
+        throw StateError('Missing prekey bundle for $peerId');
+      }
+      if (session != null && session.version < 4) {
+        await _store.saveLegacy(peerId, session);
+      }
+      final shared = await PrekeyBundle.sharedSecretAsInitiatorV3(
+        peer: peer,
+        peerBundle: bundle,
+      );
+      session = await RatchetSession.initializeV4AsInitiator(
+        shared.root,
+        peerWireScheme: CryptoConstants.schemeRatchet4,
+      );
+      handshake = shared.handshake;
+    } else if (session == null) {
       final bundle = peerBundle;
       if (bundle == null) {
         throw StateError('Missing prekey bundle for $peerId');
@@ -276,9 +294,11 @@ class RatchetService {
     final envelope = jsonDecode(wire) as Map<String, dynamic>;
     final scheme = envelope['scheme'] as String?;
 
+    final sender = await _senderForScheme(peerId, peer, scheme);
     if (scheme == CryptoConstants.schemeDmSigned1 ||
-        scheme == CryptoConstants.schemeDmSigned2) {
-      return CryptoWire.decryptSignedFromPeer(wire, local, peer);
+        scheme == CryptoConstants.schemeDmSigned2 ||
+        scheme == CryptoConstants.schemeDmSigned3) {
+      return CryptoWire.decryptSignedFromPeer(wire, local, sender);
     }
 
     if (scheme == CryptoConstants.schemeDhAead1 ||
@@ -289,77 +309,161 @@ class RatchetService {
       return CryptoWire.decryptLegacyFromPeer(wire, local);
     }
 
-    if (scheme != CryptoConstants.schemeRatchet1 &&
+    if (scheme == CryptoConstants.schemeDhAead3) {
+      throw const FormatException('Unsigned peer message rejected');
+    }
+
+    final ratchet4 = scheme == CryptoConstants.schemeRatchet4;
+    if (!ratchet4 &&
+        scheme != CryptoConstants.schemeRatchet1 &&
         scheme != CryptoConstants.schemeRatchet2 &&
         scheme != CryptoConstants.schemeRatchet3) {
-      // A peer running an older build rejects ratchet-3 here with this clean
-      // error; that is expected and safe (v3 is only spoken between updated
-      // peers that both bootstrap fresh v3 sessions).
       throw FormatException('Unsupported ciphertext scheme: $scheme');
     }
 
     return _lockFor(peerId).protect(() async {
       SimplePublicKey? consumedOneTime;
+      Uint8List? consumedOtk;
+      var persistLegacy = !ratchet4;
       try {
-        var session = await _store.load(peerId);
+        var session = ratchet4 ? await _store.load(peerId) : await _store.loadLegacy(peerId);
+        if (ratchet4 && session != null && session.version != 4) {
+          session = null;
+        }
+        if (!ratchet4 && session == null) {
+          final active = await _store.load(peerId);
+          if (active != null && active.version < 4) {
+            session = active;
+            persistLegacy = false;
+          }
+        }
         if (session == null) {
           final handshake = envelope['handshake'] as Map<String, dynamic>?;
           if (handshake == null) {
             throw StateError('Missing ratchet handshake for $peerId');
           }
-          final ephemeralBytes = base64Decode(
-            handshake['ephemeralPub'] as String,
-          );
-          final ephemeralPublic = SimplePublicKey(
-            ephemeralBytes,
-            type: KeyPairType.x25519,
-          );
-          SimplePublicKey? usedOneTime;
-          final oneTimeRaw = handshake['oneTimePreKey'] as String?;
-          if (oneTimeRaw != null) {
-            usedOneTime = SimplePublicKey(
-              base64Decode(oneTimeRaw),
+          if (ratchet4) {
+            final kemCtSpk = base64Decode(handshake['kemCtSpk'] as String);
+            final kemCtIk = base64Decode(handshake['kemCtIk'] as String);
+            final kemCtOtkRaw = handshake['kemCtOtk'] as String?;
+            final otkRaw = handshake['otkPub'] as String?;
+            final shared = await PrekeyBundle.sharedSecretAsResponderV3(
+              local: local,
+              kemCtSpk: Uint8List.fromList(kemCtSpk),
+              kemCtIk: Uint8List.fromList(kemCtIk),
+              kemCtOtk: kemCtOtkRaw == null
+                  ? null
+                  : Uint8List.fromList(base64Decode(kemCtOtkRaw)),
+              otkPub: otkRaw == null
+                  ? null
+                  : Uint8List.fromList(base64Decode(otkRaw)),
+            );
+            if (shared == null) {
+              throw StateError('Cannot derive ratchet session for $peerId');
+            }
+            consumedOtk = shared.usedOtkPub;
+            session = await RatchetSession.initializeV4AsResponder(
+              shared.root,
+              peerWireScheme: CryptoConstants.schemeRatchet4,
+            );
+          } else {
+            final ephemeralBytes = base64Decode(
+              handshake['ephemeralPub'] as String,
+            );
+            final ephemeralPublic = SimplePublicKey(
+              ephemeralBytes,
               type: KeyPairType.x25519,
             );
+            SimplePublicKey? usedOneTime;
+            final oneTimeRaw = handshake['oneTimePreKey'] as String?;
+            if (oneTimeRaw != null) {
+              usedOneTime = SimplePublicKey(
+                base64Decode(oneTimeRaw),
+                type: KeyPairType.x25519,
+              );
+            }
+            final shared = await PrekeyBundle.sharedSecretAsResponder(
+              local: _legacyLocal(local),
+              peer: sender,
+              initiatorEphemeralPublic: ephemeralPublic,
+              usedOneTimePreKeyPublic: usedOneTime,
+            );
+            if (shared == null) {
+              throw StateError('Cannot derive ratchet session for $peerId');
+            }
+            consumedOneTime = shared.usedOneTimePreKeyPublic;
+            final inboundScheme = CryptoConstants.parseRatchetScheme(scheme);
+            session = scheme == CryptoConstants.schemeRatchet3
+                ? await RatchetSession.initializeV3AsResponder(
+                    shared.material,
+                    peerWireScheme: inboundScheme,
+                  )
+                : await RatchetSession.initializeAsResponder(
+                    shared.material,
+                    peerWireScheme: inboundScheme,
+                  );
           }
-          final shared = await PrekeyBundle.sharedSecretAsResponder(
-            local: local,
-            peer: peer,
-            initiatorEphemeralPublic: ephemeralPublic,
-            usedOneTimePreKeyPublic: usedOneTime,
-          );
-          if (shared == null) {
-            throw StateError('Cannot derive ratchet session for $peerId');
-          }
-          consumedOneTime = shared.usedOneTimePreKeyPublic;
-          final inboundScheme = CryptoConstants.parseRatchetScheme(scheme);
-          session = scheme == CryptoConstants.schemeRatchet3
-              ? await RatchetSession.initializeV3AsResponder(
-                  shared.material,
-                  peerWireScheme: inboundScheme,
-                )
-              : await RatchetSession.initializeAsResponder(
-                  shared.material,
-                  peerWireScheme: inboundScheme,
-                );
         }
 
         final plain = await session.decryptMessage(wire);
-        await _store.save(peerId, session);
+        if (persistLegacy) {
+          await _store.saveLegacy(peerId, session);
+        } else {
+          await _store.save(peerId, session);
+        }
         final consumed = consumedOneTime;
         if (consumed != null) {
           await PrekeyBundle.commitOneTimePreKeyConsumption(consumed);
-          consumedOneTime = null; // committed: nothing left to release.
+          consumedOneTime = null;
+        }
+        final consumedKem = consumedOtk;
+        if (consumedKem != null) {
+          await PrekeyBundle.commitKemOneTimePreKey(consumedKem);
+          consumedOtk = null;
         }
         return plain;
       } finally {
-        // A handshake that was looked up but never committed must release its
-        // in-use mark, otherwise the one-time prekey would stay unresolvable.
         final inUse = consumedOneTime;
         if (inUse != null) {
           await PrekeyBundle.releaseOneTimePreKey(inUse);
         }
+        final inUseKem = consumedOtk;
+        if (inUseKem != null) {
+          await PrekeyBundle.releaseKemOneTimePreKey(inUseKem);
+        }
       }
     });
+  }
+
+  IdentityKeyPair _legacyLocal(IdentityKeyPair local) {
+    if (local.version == 2) return local;
+    final legacy = local.legacy;
+    if (legacy == null) {
+      throw const FormatException('Missing legacy identity for v2 ciphertext');
+    }
+    return legacy;
+  }
+
+  Future<IdentityPublicKeys> _senderForScheme(
+    String peerId,
+    IdentityPublicKeys peer,
+    String? scheme,
+  ) async {
+    final legacyScheme = scheme == CryptoConstants.schemeDmSigned1 ||
+        scheme == CryptoConstants.schemeDmSigned2 ||
+        scheme == CryptoConstants.schemeDhAead1 ||
+        scheme == CryptoConstants.schemeDhAead2 ||
+        scheme == CryptoConstants.schemeRatchet1 ||
+        scheme == CryptoConstants.schemeRatchet2 ||
+        scheme == CryptoConstants.schemeRatchet3;
+    if (!legacyScheme || !peer.isV3) return peer;
+    final user = await DBHelper.getUserById(peerId);
+    final legacy = IdentityKeyPair.tryParsePublicJsonString(
+      user?['legacyIdentityJson'] as String?,
+    );
+    if (legacy == null) {
+      throw const FormatException('Missing legacy peer identity');
+    }
+    return legacy;
   }
 }

@@ -264,10 +264,11 @@ class DetachedChatBridge {
     required KeyManager keyManager,
     required String localUserId,
   }) async {
-    final senderKeys = await loadGroupSenderIdentity(
+    final senderKeys = await loadGroupSenderKeysForWire(
       keyManager,
       transportSenderId,
       localUserId: localUserId,
+      wire: wire,
     );
     if (senderKeys == null) {
       throw ArgumentError('Unknown sender identity');

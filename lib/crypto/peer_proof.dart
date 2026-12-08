@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:prysm/crypto/identity.dart';
+import 'package:prysm/crypto/pq_ops.dart';
 
 /// Ed25519 proof-of-identity for transport-level authentication.
 ///
@@ -47,8 +49,9 @@ class PeerProof {
         receiverOnion: receiverOnion,
         timestampMs: timestampMs,
       ),
+      ctx: PqOps.ctxPeerProof,
     );
-    return base64Encode(signature.bytes);
+    return base64Encode(signature);
   }
 
   /// Returns `false` (never throws) when the base64 is malformed, the
@@ -75,17 +78,27 @@ class PeerProof {
     } on FormatException {
       return false;
     }
-    if (sigBytes.length != 64) {
-      return false;
-    }
+    final message = canonicalBytes(
+      context: context,
+      senderOnion: senderOnion,
+      receiverOnion: receiverOnion,
+      timestampMs: timestampMs,
+    );
     try {
+      if (peer.isV3) {
+        if (sigBytes.length != PqOps.dsaSignatureBytes) return false;
+        final dsa = peer.dsaPublic;
+        if (dsa == null) return false;
+        return await PqOps.verify(
+          dsa,
+          message,
+          Uint8List.fromList(sigBytes),
+          PqOps.ctxPeerProof,
+        );
+      }
+      if (sigBytes.length != 64) return false;
       return await _ed25519.verify(
-        canonicalBytes(
-          context: context,
-          senderOnion: senderOnion,
-          receiverOnion: receiverOnion,
-          timestampMs: timestampMs,
-        ),
+        message,
         signature: Signature(sigBytes, publicKey: peer.signPublic),
       );
     } catch (_) {

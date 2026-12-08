@@ -321,7 +321,12 @@ class MessageSearchIndexService {
     if (wire == null || wire.isEmpty) return null;
     try {
       if (GroupCryptoV2.isSenderKeyEnvelope(wire)) {
-        final senderKeys = await loadPeerIdentityFromDb(keyManager, senderId);
+        final senderKeys = await loadGroupSenderKeysForWire(
+          keyManager,
+          senderId,
+          localUserId: '',
+          wire: wire,
+        );
         if (senderKeys == null) return null;
         return await GroupCryptoV2.decryptWithSenderKey(
           epochKey: groupKey,
